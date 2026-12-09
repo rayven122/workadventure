@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { RecordingWebhookPhase } from "@workadventure/messages";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { RecordingWebhookPhase, SpaceUser } from "@workadventure/messages";
 import type { EgressInfo } from "livekit-server-sdk";
 import { EgressStatus } from "livekit-server-sdk";
 import type { LivekitWebhookError } from "../src/Model/Services/LivekitService";
@@ -44,6 +44,16 @@ function getTrackedRecordings(service: LiveKitService): Map<string, EgressInfo> 
 }
 
 describe("LiveKitService", () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it("limits the lifetime of newly issued tokens in consent-required mode", async () => {
+        vi.stubEnv("RAYVEN_RECORDING_CONSENT_REQUIRED", "true");
+        const service = createService();
+        const token = await service.generateToken("room", SpaceUser.fromPartial({ spaceUserId: "u1", name: "u" }));
+        const payload = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());
+        expect(payload.exp - payload.nbf).toBeLessThanOrEqual(30);
+        expect(payload.exp - payload.nbf).toBeGreaterThan(0);
+    });
     it("queries authoritative Egress state for the requested recording and room", async () => {
         const list = vi.fn().mockResolvedValue([{ egressId: "e1", roomName: "room", status: EgressStatus.EGRESS_COMPLETE }]);
         const service = createService(vi.fn(), vi.fn(), vi.fn(), list);

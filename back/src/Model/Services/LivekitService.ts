@@ -130,6 +130,8 @@ export class LiveKitService {
         const token = new AccessToken(this.livekitApiKey, this.livekitApiSecret, {
             identity: this.getParticipantIdentity(user.spaceUserId),
             name: user.name,
+            // Limits the replay window; this alone does not revoke an issued token.
+            ...(process.env.RAYVEN_RECORDING_CONSENT_REQUIRED === "true" ? { ttl: "30s" } : {}),
             metadata: JSON.stringify({
                 userId: user.spaceUserId,
                 uuid: user.uuid,
