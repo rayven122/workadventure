@@ -205,15 +205,21 @@ export class LiveKitService {
                 throw new Error("Livekit recording webhook base URL is not set");
             }
 
-            const endpoint = LIVEKIT_RECORDING_S3_ENDPOINT;
-            const accessKey = LIVEKIT_RECORDING_S3_ACCESS_KEY;
-            const secret = LIVEKIT_RECORDING_S3_SECRET_KEY;
-            const region = LIVEKIT_RECORDING_S3_REGION;
-            const bucket = LIVEKIT_RECORDING_S3_BUCKET;
+            const audioOnly = process.env.RAYVEN_AUTO_AUDIO_ONLY === "true";
+            // Automatic audio is quarantined in a dedicated bucket, inaccessible
+            // through the existing user's manual-recording list and CDN.
+            const endpoint = audioOnly ? process.env.RAYVEN_AUTO_AUDIO_S3_ENDPOINT : LIVEKIT_RECORDING_S3_ENDPOINT;
+            const accessKey = audioOnly ? process.env.RAYVEN_AUTO_AUDIO_S3_ACCESS_KEY : LIVEKIT_RECORDING_S3_ACCESS_KEY;
+            const secret = audioOnly ? process.env.RAYVEN_AUTO_AUDIO_S3_SECRET_KEY : LIVEKIT_RECORDING_S3_SECRET_KEY;
+            const region = audioOnly ? process.env.RAYVEN_AUTO_AUDIO_S3_REGION : LIVEKIT_RECORDING_S3_REGION;
+            const bucket = audioOnly ? process.env.RAYVEN_AUTO_AUDIO_S3_BUCKET : LIVEKIT_RECORDING_S3_BUCKET;
+            if (audioOnly && (!endpoint || !accessKey || !secret || !region || !bucket || bucket === LIVEKIT_RECORDING_S3_BUCKET)) {
+                throw new Error("Automatic audio quarantine storage is not configured");
+            }
 
             const timestamp = new Date().toISOString().slice(0, 19);
 
-            const videoFilepath = `${folderName}/recording-${timestamp}`;
+            const videoFilepath = audioOnly ? `quarantine/${recordingSessionId}` : `${folderName}/recording-${timestamp}`;
             const thumbnailFilepath = `${folderName}/thumbnail-${timestamp}`;
 
             const s3Config = new S3Upload({
@@ -246,7 +252,6 @@ export class LiveKitService {
             });
 
             // 自動収録では映像やサムネイルを保存しない。手動録画の既存動作は維持する。
-            const audioOnly = process.env.RAYVEN_AUTO_AUDIO_ONLY === "true";
             const outputs: EncodedOutputs = audioOnly
                 ? { file: videoOutput }
                 : { file: videoOutput, images: thumbnailOutput };

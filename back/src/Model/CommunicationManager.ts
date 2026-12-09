@@ -25,6 +25,7 @@ import type { ITransitionPolicy } from "./Interfaces/ITransitionPolicy";
 import type { ITransitionOrchestrator, TransitionContext } from "./Interfaces/ITransitionOrchestrator";
 import type { IStateLifecycleManager } from "./Interfaces/IStateLifecycleManager";
 import type { ICommunicationStrategy, IRecordableStrategy } from "./Interfaces/ICommunicationStrategy";
+import type { AutomaticAudioLifecycle } from "./AutomaticAudioLifecycle";
 
 /**
  * Factory interface for creating the initial communication state.
@@ -69,6 +70,11 @@ export interface CommunicationManagerDependencies {
     initialStateFactory?: InitialStateFactory;
     livekitToWebRTCDelayMs?: number;
     recordingManager?: IRecordingManager;
+    /** Explicitly supplied only once authenticated identity and quarantined storage are available. */
+    automaticAudio?: {
+        lifecycle: AutomaticAudioLifecycle;
+        authenticatedSubject(spaceUserId: string): string | undefined;
+    };
 }
 
 /**
@@ -89,6 +95,7 @@ export class CommunicationManager implements ICommunicationManager {
     private readonly lifecycleManager: IStateLifecycleManager;
     private readonly space: ICommunicationSpace;
     private readonly _recordingManager: IRecordingManager;
+    private readonly automaticAudio?: CommunicationManagerDependencies["automaticAudio"];
 
     private static readonly DEFAULT_LIVEKIT_TO_WEBRTC_DELAY_MS = 20_000; // 20 seconds
 
@@ -100,6 +107,7 @@ export class CommunicationManager implements ICommunicationManager {
      */
     constructor(space: ICommunicationSpace, dependencies: CommunicationManagerDependencies = {}) {
         this.space = space;
+        this.automaticAudio = dependencies.automaticAudio;
 
         const delayMs = dependencies.livekitToWebRTCDelayMs ?? CommunicationManager.DEFAULT_LIVEKIT_TO_WEBRTC_DELAY_MS;
 
@@ -150,6 +158,7 @@ export class CommunicationManager implements ICommunicationManager {
     public async handleUserAdded(user: SpaceUser): Promise<void> {
         this._recordingManager.handleAddUser(user);
         this.userRegistry.addUser(user);
+        this.reconcileAutomaticAudio();
         this.cancelPendingTransitionIfNeeded();
 
         await this.lifecycleManager.getCurrentState().handleUserAdded(user);
@@ -158,6 +167,7 @@ export class CommunicationManager implements ICommunicationManager {
 
     public async handleUserDeleted(user: SpaceUser): Promise<void> {
         this.userRegistry.deleteUser(user.spaceUserId);
+        this.reconcileAutomaticAudio();
         this.cancelPendingTransitionIfNeeded();
 
         await this.lifecycleManager.getCurrentState().handleUserDeleted(user);
@@ -165,7 +175,22 @@ export class CommunicationManager implements ICommunicationManager {
     }
 
     public async handleUserUpdated(user: SpaceUser): Promise<void> {
+        this.reconcileAutomaticAudio();
         await this.lifecycleManager.getCurrentState().handleUserUpdated(user);
+    }
+
+    private reconcileAutomaticAudio(): void {
+        const automatic = this.automaticAudio;
+        if (!automatic) return;
+        const members = [...this.userRegistry.getUsers().values()].map((user) => ({
+            spaceUserId: user.spaceUserId,
+            subject: automatic.authenticatedSubject(user.spaceUserId) ?? "",
+        }));
+        // Recording errors never prevent the conversation itself. The lifecycle
+        // retains failed/ambiguous state and will not issue another start.
+        void automatic.lifecycle.reconcile(members).catch(() => {
+            console.error("automatic_audio_reconcile_failed");
+        });
     }
 
     public async handleUserToNotifyAdded(user: SpaceUser): Promise<void> {
