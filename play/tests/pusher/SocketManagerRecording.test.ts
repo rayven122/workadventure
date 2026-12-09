@@ -57,15 +57,15 @@ describe("SocketManager recording queries", () => {
         (manager as unknown as { spaces: Map<string, SpaceInterface> }).spaces.set("world.space-name", space);
         const signal = new AbortController().signal;
         const client = createClient({ isLogged: true, userUuid: "authenticated-user" });
-        await manager.handleApproveRecordingConsent(client, "world.space-name", { signal });
+        await manager.handleApproveRecordingConsent(client, "world.space-name", "challenge", { signal });
         expect(querySend).toHaveBeenCalledWith({
             $case: "approveSpaceRecordingConsentQuery",
             approveSpaceRecordingConsentQuery: {
-                spaceName: "world.space-name", spaceUserId: "space-user-1", userUuid: "authenticated-user",
+                spaceName: "world.space-name", spaceUserId: "space-user-1", userUuid: "authenticated-user", challengeId: "challenge",
             },
         }, { signal, timeout: 60_000 });
         await expect(manager.handleApproveRecordingConsent(
-            createClient({ isLogged: false, userUuid: "anonymous" }), "world.space-name", { signal }
+            createClient({ isLogged: false, userUuid: "anonymous" }), "world.space-name", "challenge", { signal }
         )).rejects.toThrow("Participant not in space");
         expect(querySend).toHaveBeenCalledTimes(1);
     });

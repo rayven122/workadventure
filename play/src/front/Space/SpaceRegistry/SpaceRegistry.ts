@@ -49,6 +49,7 @@ export type RoomConnectionForSpacesInterface = Pick<
 export class SpaceRegistry implements SpaceRegistryInterface {
     private spaces: MapStore<string, Space> = new MapStore<string, Space>();
     public readonly spacesEligibleForRecording: Readable<Space[]>;
+    public readonly allSpaces: Readable<Space[]> = derived(this.spaces, ($spaces) => Array.from($spaces.values()));
     private leavingSpacesPromises: Map<string, Promise<void>> = new Map<string, Promise<void>>();
     private joiningSpacesPromises: Map<string, Promise<Space>> = new Map<string, Promise<Space>>();
     private initSpaceUsersMessageStreamSubscription: Subscription;

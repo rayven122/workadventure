@@ -21,6 +21,13 @@ describe("RecordingConsentChallenge", () => {
         request.invalidate();
         expect(() => request.approve(second.id, "a", 1_101)).toThrow();
     });
+    it("invalidates consent if any participant changes", () => {
+        const request = new RecordingConsentChallenge();
+        const challenge = request.begin(["a", "b"], 1_000, 1_000);
+        request.approve(challenge.id, "a", 1_001);
+        expect(() => request.checkMembership(["a", "c"])).toThrow();
+        expect(() => request.approve(challenge.id, "b", 1_002)).toThrow();
+    });
     it("rejects missing, duplicate, or invalid participants and deadlines", () => {
         const request = new RecordingConsentChallenge();
         expect(() => request.begin([], 0, 100)).toThrow();

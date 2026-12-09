@@ -9,7 +9,8 @@
     async function approve(): Promise<void> {
         state = "sending";
         try {
-            await space.approveRecordingConsent();
+            // This legacy unmounted prototype is intentionally disabled.
+            throw new Error("A server challenge is required");
             state = "accepted";
         } catch {
             state = "error";

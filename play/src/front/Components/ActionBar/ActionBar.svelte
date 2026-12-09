@@ -1,4 +1,5 @@
 <script lang="ts">
+    import RecordingConsentNotifications from "../PopUp/Recording/RecordingConsentNotifications.svelte";
     import { silentStore } from "../../Stores/MediaStore";
 
     import { gameManager } from "../../Phaser/Game/GameManager";
@@ -43,6 +44,8 @@
         button.fallsInBurgerMenuStore.set(!isVisible);
     }
 </script>
+
+<RecordingConsentNotifications registry={gameScene.spaceRegistry} />
 
 {#if !$hideActionBarStoreBecauseOfChatBar}
     <div class="flex flex-col mobile:flex-col-reverse">

@@ -29,6 +29,16 @@ export class RecordingConsentChallenge {
         return request.subjects.size === request.approved.size;
     }
 
+    public checkMembership(subjects: readonly string[]): void {
+        const current = this.current;
+        const set = new Set(subjects);
+        if (!current || set.size !== subjects.length || set.size !== current.subjects.size ||
+            [...set].some((subject) => !current.subjects.has(subject))) {
+            this.invalidate();
+            throw new Error("Consent participants changed");
+        }
+    }
+
     /** Must be called on every change in membership, withdrawal or disconnect. */
     public invalidate(): void { this.current = undefined; }
 

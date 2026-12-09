@@ -45,6 +45,9 @@
             if (row.action === "start") {
                 analyticsClient.recordingStart();
                 await row.space.startRecording();
+                // The server may issue a consent challenge without starting Egress.
+                // Clear the local spinner; authoritative recording state comes via metadata.
+                recordingStore.clearRequestState(row.spaceName);
             } else {
                 analyticsClient.recordingStop();
                 await row.space.stopRecording();
