@@ -28,6 +28,10 @@ import type { ICommunicationManager } from "./Interfaces/ICommunicationManager";
 import type { ICommunicationSpace } from "./Interfaces/ICommunicationSpace";
 import type { ManagedRecordingState } from "./RecordingManager";
 import { metadataProcessor } from "./MetadataProcessorInit";
+import { AutomaticAudioDriver } from "./AutomaticAudioDriver";
+import { AutomaticAudioLifecycle } from "./AutomaticAudioLifecycle";
+import { LiveKitService } from "./Services/LivekitService";
+import { LIVEKIT_API_KEY, LIVEKIT_API_SECRET, LIVEKIT_HOST, PLAY_URL } from "../Enum/EnvironmentVariable";
 
 const debug = Debug("space");
 
@@ -55,13 +59,36 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         private _propertiesToSync: string[],
         public readonly world: string,
         private _spaceUpdatedSubject = clientEventsEmitter.spaceUpdatedSubject,
+        private readonly isVerifiedBubbleMember: (uuid: string) => boolean = () => false,
+        isVerifiedBubble = false,
     ) {
         this.name = name;
         this.users = new Map<SpacesWatcher, Map<SpaceUser["spaceUserId"], SpaceUser>>();
         //equivalent of watchers in the pusher
         this.usersToNotify = new Map<SpacesWatcher, Map<SpaceUser["spaceUserId"], SpaceUser>>();
         this.metadata = new Map<string, unknown>();
-        this.communicationManager = new CommunicationManager(this);
+        const enabled = process.env.RAYVEN_AUTO_AUDIO_ENABLED === "true" &&
+            process.env.RAYVEN_AUTO_AUDIO_ONLY === "true" && isVerifiedBubble &&
+            Boolean(LIVEKIT_HOST && LIVEKIT_API_KEY && LIVEKIT_API_SECRET && PLAY_URL);
+        this.communicationManager = new CommunicationManager(this, enabled ? {
+            automaticAudioFactory: (recordings) => {
+                const host = LIVEKIT_HOST ?? "";
+                const livekit = new LiveKitService(host, LIVEKIT_API_KEY ?? "", LIVEKIT_API_SECRET ?? "", host.replace("http", "ws"), PLAY_URL);
+                const authenticatedSubject = (spaceUserId: string) => {
+                    const user = this.getUser(spaceUserId);
+                    if (!user || !this.isVerifiedBubbleMember(user.uuid)) return undefined;
+                    return this.getAuthenticatedSubject(spaceUserId);
+                };
+                return {
+                    authenticatedSubject,
+                    lifecycle: new AutomaticAudioLifecycle(new AutomaticAudioDriver(
+                        recordings,
+                        (id, subject) => authenticatedSubject(id) === subject ? this.getUser(id) : undefined,
+                        (egressId) => livekit.confirmRecordingStopped(egressId, this.getSpaceName()),
+                    )),
+                };
+            },
+        } : {});
         debug(`${name} => created`);
     }
 
@@ -112,6 +139,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     public updateUser(sourceWatcher: SpacesWatcher, spaceUser: SpaceUser, updateMask: string[]) {
         if (updateMask.includes("uuid") || updateMask.includes("isLogged")) {
             this.authenticatedSubjects.delete(spaceUser.spaceUserId);
+            this.communicationManager.handleAutomaticIdentityChanged?.();
         }
         // A change can turn a previously filtered user into a media publisher.
         this.assertAdmissionAllowed();
@@ -589,6 +617,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         // A resync has no authenticated subjects. Never reuse prior identities.
         for (const userId of this.users.get(watcher)?.keys() ?? []) this.authenticatedSubjects.delete(userId);
         for (const user of users) this.authenticatedSubjects.delete(user.spaceUserId);
+        this.communicationManager.handleAutomaticIdentityChanged?.();
         this.users.set(watcher, new Map<string, SpaceUser>(users.map((user) => [user.spaceUserId, user])));
     }
 

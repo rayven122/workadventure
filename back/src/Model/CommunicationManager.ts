@@ -75,6 +75,7 @@ export interface CommunicationManagerDependencies {
         lifecycle: AutomaticAudioLifecycle;
         authenticatedSubject(spaceUserId: string): string | undefined;
     };
+    automaticAudioFactory?: (recordings: IRecordingManager) => NonNullable<CommunicationManagerDependencies["automaticAudio"]>;
 }
 
 /**
@@ -107,7 +108,6 @@ export class CommunicationManager implements ICommunicationManager {
      */
     constructor(space: ICommunicationSpace, dependencies: CommunicationManagerDependencies = {}) {
         this.space = space;
-        this.automaticAudio = dependencies.automaticAudio;
 
         const delayMs = dependencies.livekitToWebRTCDelayMs ?? CommunicationManager.DEFAULT_LIVEKIT_TO_WEBRTC_DELAY_MS;
 
@@ -136,6 +136,7 @@ export class CommunicationManager implements ICommunicationManager {
         this._recordingManager =
             dependencies.recordingManager ??
             new RecordingManager(this.space, this.orchestrator, this.userRegistry, this.lifecycleManager);
+        this.automaticAudio = dependencies.automaticAudio ?? dependencies.automaticAudioFactory?.(this._recordingManager);
 
         // Initialize transition policy with LiveKit availability checker
         this.policy =
@@ -191,6 +192,10 @@ export class CommunicationManager implements ICommunicationManager {
         void automatic.lifecycle.reconcile(members).catch(() => {
             console.error("automatic_audio_reconcile_failed");
         });
+    }
+
+    public handleAutomaticIdentityChanged(): void {
+        this.reconcileAutomaticAudio();
     }
 
     public async handleUserToNotifyAdded(user: SpaceUser): Promise<void> {

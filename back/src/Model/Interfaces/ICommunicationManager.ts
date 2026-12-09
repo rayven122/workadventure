@@ -2,6 +2,7 @@ import type { HandleLivekitWebhookRequest, MeetingConnectionRestartMessage, Spac
 import type { ManagedRecordingState } from "../RecordingManager";
 
 export interface ICommunicationManager {
+    handleAutomaticIdentityChanged?(): void;
     getRecordingEgressId?(): string | undefined;
     approveRecordingFor(user: SpaceUser): void;
     getRecordingState(): ManagedRecordingState;

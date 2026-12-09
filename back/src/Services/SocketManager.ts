@@ -124,6 +124,8 @@ export class SocketManager {
     private roomsPromises = new Map<string, PromiseLike<GameRoom>>();
 
     private spaces = new Map<string, Space>();
+    // Populated only by the server's proximity Group lifecycle, never by clients.
+    private readonly proximityGroups = new Map<string, Group>();
 
     public async handleConnectToRoom(
         socket: UserSocket,
@@ -631,6 +633,7 @@ export class SocketManager {
     }
 
     private joinWebRtcRoom(user: User, group: Group) {
+        this.proximityGroups.set(group.spaceName, group);
         user.write({
             $case: "joinSpaceRequestMessage",
             joinSpaceRequestMessage: {
@@ -643,6 +646,7 @@ export class SocketManager {
 
     //disconnect user
     private disConnectedUser(user: User, group: Group) {
+        if (group.isEmpty()) this.proximityGroups.delete(group.spaceName);
         user.write({
             $case: "leaveSpaceRequestMessage",
             leaveSpaceRequestMessage: {
@@ -1443,6 +1447,11 @@ export class SocketManager {
                 eventProcessor,
                 joinSpaceMessage.propertiesToSync,
                 joinSpaceMessage.world,
+                undefined,
+                (uuid) => this.proximityGroups.get(joinSpaceMessage.spaceName)?.getUsers().some(
+                    (member) => member.uuid === uuid && member.isLogged && !member.disconnected,
+                ) ?? false,
+                this.proximityGroups.has(joinSpaceMessage.spaceName),
             );
             this.spaces.set(joinSpaceMessage.spaceName, space);
             clientEventsEmitter.newSpaceSubject.next(space);

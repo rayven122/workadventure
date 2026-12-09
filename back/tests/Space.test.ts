@@ -17,8 +17,11 @@ describe("Space with filter", () => {
         await space.handleQuery(watcher, { id: 1, spaceName: space.name, query: { $case: "addSpaceUserQuery", addSpaceUserQuery: { spaceName: space.name, user, filterType: FilterType.ALL_USERS, authenticatedSubject: "user:private-subject" } } });
         expect(space.getAuthenticatedSubject("u1")).toBe("user:private-subject");
         expect(JSON.stringify(write.mock.calls)).not.toContain("private-subject");
+        const manager = (space as unknown as { communicationManager: { handleAutomaticIdentityChanged: () => void } }).communicationManager;
+        const changed = vi.spyOn(manager, "handleAutomaticIdentityChanged");
         space.syncUsersFromPusher(watcher, [user]);
         expect(space.getAuthenticatedSubject("u1")).toBeUndefined();
+        expect(changed).toHaveBeenCalledOnce();
         space.removeUser(watcher, "u1");
         expect(space.getAuthenticatedSubject("u1")).toBeUndefined();
         space.destroy();
