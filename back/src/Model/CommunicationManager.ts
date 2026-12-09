@@ -74,6 +74,7 @@ export interface CommunicationManagerDependencies {
     automaticAudio?: {
         lifecycle: AutomaticAudioLifecycle;
         authenticatedSubject(spaceUserId: string): string | undefined;
+        authenticatedEmail?(spaceUserId: string): string | undefined;
     };
     automaticAudioFactory?: (recordings: IRecordingManager) => NonNullable<CommunicationManagerDependencies["automaticAudio"]>;
 }
@@ -186,6 +187,7 @@ export class CommunicationManager implements ICommunicationManager {
         const members = [...this.userRegistry.getUsers().values()].map((user) => ({
             spaceUserId: user.spaceUserId,
             subject: automatic.authenticatedSubject(user.spaceUserId) ?? "",
+            email: automatic.authenticatedEmail?.(user.spaceUserId),
         }));
         // Recording errors never prevent the conversation itself. The lifecycle
         // retains failed/ambiguous state and will not issue another start.

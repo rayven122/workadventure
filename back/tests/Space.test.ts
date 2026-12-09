@@ -14,9 +14,10 @@ describe("Space with filter", () => {
         const watcher = mock<SpacesWatcher>({ id: "watcher", write });
         space.addWatcher(watcher);
         const user = SpaceUser.fromPartial({ spaceUserId: "u1", uuid: "user@example.test", isLogged: true });
-        await space.handleQuery(watcher, { id: 1, spaceName: space.name, query: { $case: "addSpaceUserQuery", addSpaceUserQuery: { spaceName: space.name, user, filterType: FilterType.ALL_USERS, authenticatedSubject: "user:private-subject" } } });
+        await space.handleQuery(watcher, { id: 1, spaceName: space.name, query: { $case: "addSpaceUserQuery", addSpaceUserQuery: { spaceName: space.name, user, filterType: FilterType.ALL_USERS, authenticatedSubject: "user:private-subject", authenticatedEmail: "private@example.test" } } });
         expect(space.getAuthenticatedSubject("u1")).toBe("user:private-subject");
         expect(JSON.stringify(write.mock.calls)).not.toContain("private-subject");
+        expect(JSON.stringify(write.mock.calls)).not.toContain("private@example.test");
         const manager = (space as unknown as { communicationManager: { handleAutomaticIdentityChanged: () => void } }).communicationManager;
         const changed = vi.spyOn(manager, "handleAutomaticIdentityChanged");
         space.syncUsersFromPusher(watcher, [user]);

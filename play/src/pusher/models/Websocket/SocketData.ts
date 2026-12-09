@@ -34,6 +34,7 @@ export type ConnectingSocketData = {
     userUuid: string; // Admin UUID
     isLogged: boolean;
     authenticatedSubject?: string;
+    authenticatedEmail?: string;
     ipAddress: string;
     characterTextures: CharacterTextureMessage[];
     companionTexture?: CompanionTextureMessage;

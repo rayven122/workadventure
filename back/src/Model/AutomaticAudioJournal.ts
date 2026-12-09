@@ -40,11 +40,13 @@ export class AutomaticAudioJournal {
         return this.enqueue(async () => {
             if (this.state !== "new") throw new Error("audio_journal_state_invalid");
             const subjects = participants.map((participant) => participant.subject);
+            const emails = participants.map((participant) => participant.email?.toLowerCase() ?? "");
             if (subjects.length < 1 || subjects.length > 50 || new Set(subjects).size !== subjects.length ||
-                subjects.some((subject) => !/^user:[A-Za-z0-9_.:@+-]{1,195}$/.test(subject))) {
+                subjects.some((subject) => !/^user:[A-Za-z0-9_.:@+-]{1,195}$/.test(subject)) ||
+                new Set(emails).size !== emails.length || emails.some((email) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
                 throw new Error("audio_journal_participants_invalid");
             }
-            await this.post("intent", { participants: subjects.map((subject) => ({ subject })) });
+            await this.post("intent", { participants: subjects.map((subject, index) => ({ subject, email: emails[index] })) });
             this.state = "recording";
         });
     }
@@ -78,7 +80,7 @@ export class AutomaticAudioJournal {
     private async post(kind: JournalKind, extra: Record<string, unknown>): Promise<void> {
         const at = this.now();
         const sequence = this.sequence;
-        const token = await new SignJWT({ version: 1, kind, recordingId: this.recordingId, sequence, spaceId: this.spaceId, occurredAt: at, ...extra })
+        const token = await new SignJWT({ version: 2, kind, recordingId: this.recordingId, sequence, spaceId: this.spaceId, occurredAt: at, ...extra })
             .setProtectedHeader({ alg: "HS256" })
             .setIssuer("rayven-workadventure-recording")
             .setAudience("rayven-meetings-workadventure")

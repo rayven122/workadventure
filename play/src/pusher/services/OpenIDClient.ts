@@ -121,6 +121,7 @@ class OpenIDClient {
     ): Promise<{
         tags: string[] | undefined;
         email: string;
+        email_verified?: boolean;
         sub: string;
         access_token: string;
         username: string;

@@ -438,6 +438,7 @@ export class IoSocketController {
                         userUuid: userData.userUuid,
                         isLogged,
                         authenticatedSubject: tokenData?.authenticatedSubject,
+                        authenticatedEmail: tokenData?.authenticatedEmail,
                         ipAddress,
                         characterTextures,
                         companionTexture,

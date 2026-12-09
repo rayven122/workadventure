@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AutomaticAudioJournal } from "../src/Model/AutomaticAudioJournal";
 import { JournaledAudioDriver } from "../src/Model/JournaledAudioDriver";
 
-const members = [{ spaceUserId: "a", subject: "user:a" }, { spaceUserId: "b", subject: "user:b" }];
+const members = [{ spaceUserId: "a", subject: "user:a", email: "a@example.test" }, { spaceUserId: "b", subject: "user:b", email: "b@example.test" }];
 
 function setup() {
     const journal = { intent: vi.fn().mockResolvedValue(undefined), dirty: vi.fn().mockResolvedValue(undefined), closed: vi.fn().mockResolvedValue(undefined) };

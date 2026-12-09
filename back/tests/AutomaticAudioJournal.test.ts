@@ -4,7 +4,7 @@ import { AutomaticAudioJournal } from "../src/Model/AutomaticAudioJournal";
 
 const key = "test-only-key-which-is-more-than-32-bytes";
 const now = 1_800_000_000;
-const members = [{ spaceUserId: "one", subject: "user:one" }, { spaceUserId: "two", subject: "user:two" }];
+const members = [{ spaceUserId: "one", subject: "user:one", email: "one@example.test" }, { spaceUserId: "two", subject: "user:two", email: "two@example.test" }];
 
 describe("automatic audio journal", () => {
     it("sends signed, sequenced state changes without exposing the space name", async () => {
@@ -24,6 +24,8 @@ describe("automatic audio journal", () => {
         await journal.closed("EG_123");
         expect(events.map((event) => event.sequence)).toEqual([0, 1, 2]);
         expect(events.map((event) => event.kind)).toEqual(["intent", "dirty", "closed"]);
+        expect(events.map((event) => event.version)).toEqual([2, 2, 2]);
+        expect(events[0].participants).toEqual([{ subject: "user:one", email: "one@example.test" }, { subject: "user:two", email: "two@example.test" }]);
         expect(events[0].spaceId).toMatch(/^[a-f0-9]{64}$/);
         expect(JSON.stringify(events)).not.toContain("sensitive room");
         expect(events[2].egressId).toBe("EG_123");
@@ -41,6 +43,13 @@ describe("automatic audio journal", () => {
         const request = vi.fn<typeof fetch>();
         const journal = new AutomaticAudioJournal("https://mtg.example/", key, "room", request, () => now);
         await expect(journal.intent([members[0], members[0]])).rejects.toThrow("audio_journal_participants_invalid");
+        expect(request).not.toHaveBeenCalled();
+    });
+
+    it("never sends an intent when a verified email is missing", async () => {
+        const request = vi.fn<typeof fetch>();
+        const journal = new AutomaticAudioJournal("https://mtg.example/", key, "room", request, () => now);
+        await expect(journal.intent([{ spaceUserId: "one", subject: "user:one" }])).rejects.toThrow("audio_journal_participants_invalid");
         expect(request).not.toHaveBeenCalled();
     });
 });
