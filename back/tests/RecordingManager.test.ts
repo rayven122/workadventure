@@ -119,6 +119,23 @@ describe("RecordingManager", () => {
         }
     });
 
+    it("accepts a consent observation only for a matching server-side participant", () => {
+        const { state } = createRecordableState();
+        const { space, orchestrator, userRegistry, lifecycleManager } = createDependencies(state);
+        const manager = new RecordingManager(space, orchestrator, userRegistry, lifecycleManager);
+        const user = createUser("user-1");
+        vi.stubEnv("RAYVEN_RECORDING_CONSENT_REQUIRED", "true");
+        try {
+            manager.handleAddUser(user);
+            expect(() => manager.approveRecordingFor(user)).toThrow("Unknown participant");
+            vi.mocked(space.getUser).mockReturnValue(user);
+            expect(() => manager.approveRecordingFor({ ...user, uuid: "another-user" })).toThrow("Unknown participant");
+            expect(() => manager.approveRecordingFor(user)).not.toThrow();
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it("stays in starting until the start webhook confirms the egress", async () => {
         const { state, mocks } = createRecordableState();
         const { space, publishMetadata, orchestrator, userRegistry, lifecycleManager } = createDependencies(state);

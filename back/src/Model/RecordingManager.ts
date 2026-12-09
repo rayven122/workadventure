@@ -10,6 +10,7 @@ import type { IStateLifecycleManager } from "./Interfaces/IStateLifecycleManager
 import type { IRecordableStrategy } from "./Interfaces/ICommunicationStrategy";
 import { getLivekitRoomName } from "./Services/LivekitService";
 import { recordingAvailable } from "./RecordingAvailability";
+import { RecordingConsentGate } from "./RecordingConsentGate";
 
 export type RecordingStatus = "idle" | "starting" | "recording" | "stopping";
 
@@ -50,6 +51,7 @@ export interface IRecordingManager {
 }
 
 export class RecordingManager implements IRecordingManager {
+    private readonly consentGate = new RecordingConsentGate();
     private readonly sessions = new Map<string, RecordingSession>();
     private readonly sessionIdsByEgressId = new Map<string, string>();
     private primarySessionId: string | undefined;
@@ -135,7 +137,22 @@ export class RecordingManager implements IRecordingManager {
     }
 
     public handleAddUser(_user: SpaceUser): void {
-        // Intentionally empty. Kept for symmetry with deletion hooks.
+        if (process.env.RAYVEN_RECORDING_CONSENT_REQUIRED !== "true") return;
+        // This is only an observer: Space has already admitted the user. The
+        // native recording guard must remain in place until admission is gated.
+        try {
+            if (this.consentGate.beforeJoin(_user.spaceUserId) === "allow") return;
+        } catch {
+            // A duplicate or malformed participant cannot establish consent.
+        }
+        this.consentGate.stopFailed();
+    }
+
+    /** Not yet exposed over the socket; the eventual caller must authenticate it. */
+    public approveRecordingFor(user: SpaceUser): void {
+        const current = this._space.getUser(user.spaceUserId);
+        if (!current || !user.uuid || current.uuid !== user.uuid) throw new Error("Unknown participant");
+        this.consentGate.approve(user.spaceUserId);
     }
 
     public hasRecordingSession(recordingSessionId: string): boolean {
