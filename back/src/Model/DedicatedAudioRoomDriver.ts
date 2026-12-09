@@ -3,6 +3,7 @@ import type { ICommunicationSpace } from "./Interfaces/ICommunicationSpace";
 import type { AudioLifecycleDriver, AudioParticipant } from "./AutomaticAudioLifecycle";
 import { RecordingRoomAccess } from "./RecordingRoomAccess";
 import { getLivekitRoomName, type LiveKitService } from "./Services/LivekitService";
+import type { FinalAudioArtifact } from "./AutomaticAudioArtifact";
 
 /** Disposable-room transport. Recordings remain quarantined; this does not
  * attest membership during recording or authorize access to any artifact. */
@@ -10,17 +11,24 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
     private access: RecordingRoomAccess | undefined;
     private egressId: string | undefined;
     private started = false;
+    private recordingId: string | undefined;
+    private finalArtifact: FinalAudioArtifact | undefined;
+    private transferred: { sha256: string; key: string; bytes: number } | undefined;
     constructor(
         private readonly space: ICommunicationSpace,
         private readonly livekit: LiveKitService,
         private readonly resolveUser: (id: string, subject: string) => SpaceUser | undefined,
         private readonly wait: () => Promise<void> = () => new Promise((resolve) => setTimeout(resolve, 1_000)),
+        private readonly transfer?: (recordingId: string, artifact: FinalAudioArtifact) => Promise<{ sha256: string; key: string }>,
     ) {}
 
     async start(participants: readonly AudioParticipant[], recordingId?: string): Promise<void> {
         if (this.started || this.access) throw new Error("audio_room_unresolved");
         if (process.env.RAYVEN_AUTO_AUDIO_ONLY !== "true") throw new Error("audio_only_required");
         if (!recordingId || !/^[0-9a-f-]{36}$/.test(recordingId)) throw new Error("audio_recording_identity_invalid");
+        this.recordingId = recordingId;
+        this.finalArtifact = undefined;
+        this.transferred = undefined;
         const users = participants.map((member) => this.resolveUser(member.spaceUserId, member.subject));
         if (users.length < 2 || users.some((user) => !user || !user.uuid)) throw new Error("audio_membership_unverified");
         const verified = users as SpaceUser[];
@@ -75,21 +83,38 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         return this.egressId;
     }
 
+    getFinalArtifact(): FinalAudioArtifact | undefined {
+        return this.finalArtifact;
+    }
+
+    getTransferred(): { sha256: string; key: string; bytes: number } | undefined {
+        return this.transferred;
+    }
+
     async stop(_options: { quarantine: true }): Promise<void> {
         const access = this.access;
         const egressId = this.egressId;
-        if (!access || !egressId || !this.started) throw new Error("audio_egress_identity_unavailable");
+        const recordingId = this.recordingId;
+        if (!access || !egressId || !recordingId || !this.started) throw new Error("audio_egress_identity_unavailable");
         const room = access.getRoomName();
         await access.shutdown(async () => {
             await this.livekit.stopRecording(egressId);
             for (let i = 0; i < 15; i++) {
-                if (await this.livekit.confirmRecordingStopped(egressId, room)) return;
+                if (await this.livekit.confirmRecordingStopped(egressId, room)) {
+                    this.finalArtifact = await this.livekit.getFinalAudioArtifact(egressId, room, recordingId);
+                    return;
+                }
                 await this.wait();
             }
             throw new Error("audio_egress_stop_unconfirmed");
         }, (name) => this.livekit.deleteRecordingRoomAndConfirm(name));
+        const artifact = this.finalArtifact;
+        if (!artifact || !this.transfer) throw new Error("audio_transfer_unavailable");
+        const copied = await this.transfer(recordingId, artifact);
+        this.transferred = { ...copied, bytes: artifact.bytes };
         this.access = undefined;
         this.egressId = undefined;
+        this.recordingId = undefined;
         this.started = false;
     }
 }

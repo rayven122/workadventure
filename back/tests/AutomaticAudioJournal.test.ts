@@ -1,6 +1,7 @@
 import { jwtVerify } from "jose";
 import { describe, expect, it, vi } from "vitest";
 import { AutomaticAudioJournal } from "../src/Model/AutomaticAudioJournal";
+import { audioTargetKey } from "../src/Model/AutomaticAudioArtifact";
 
 const key = "test-only-key-which-is-more-than-32-bytes";
 const now = 1_800_000_000;
@@ -21,7 +22,7 @@ describe("automatic audio journal", () => {
         const journal = new AutomaticAudioJournal("https://mtg.example/", key, "sensitive room", request, () => now);
         await journal.intent(members);
         await journal.dirty();
-        await journal.closed("EG_123");
+        await journal.closed("EG_123", { sha256: "a".repeat(64), key: audioTargetKey(journal.recordingId), bytes: 5 });
         expect(events.map((event) => event.sequence)).toEqual([0, 1, 2]);
         expect(events.map((event) => event.kind)).toEqual(["intent", "dirty", "closed"]);
         expect(events.map((event) => event.version)).toEqual([2, 2, 2]);
@@ -29,6 +30,8 @@ describe("automatic audio journal", () => {
         expect(events[0].spaceId).toMatch(/^[a-f0-9]{64}$/);
         expect(JSON.stringify(events)).not.toContain("sensitive room");
         expect(events[2].egressId).toBe("EG_123");
+        expect(events[2].audioKey).toBe(audioTargetKey(journal.recordingId));
+        expect(events[2].sha256).toBe("a".repeat(64));
     });
 
     it("fails closed on ambiguous acknowledgement and prevents later transitions", async () => {

@@ -16,13 +16,15 @@ function setup() {
         startRecording: vi.fn().mockImplementation(async (room: string) => ({ egressId: "egress-1", roomName: getLivekitRoomName(room) })),
         stopRecording: vi.fn().mockResolvedValue(undefined),
         confirmRecordingStopped: vi.fn().mockResolvedValue(true),
+        getFinalAudioArtifact: vi.fn().mockResolvedValue({ sourceKey: `quarantine/${recordingId}.mp4`, bytes: 5, startedAt: 10, endedAt: 15 }),
         deleteRecordingRoomAndConfirm: vi.fn().mockResolvedValue(undefined),
     };
     const space = { getSpaceName: () => "bubble", dispatchPrivateEvent: vi.fn() };
     const resolve = vi.fn((id: string, subject: string) => members.some((member) => member.spaceUserId === id && member.subject === subject)
         ? SpaceUser.fromPartial({ spaceUserId: id, uuid: id }) : undefined);
-    const driver = new DedicatedAudioRoomDriver(space as unknown as ICommunicationSpace, livekit as unknown as LiveKitService, resolve, async () => undefined);
-    return { driver, livekit, space, resolve };
+    const transfer = vi.fn().mockResolvedValue({ sha256: "a".repeat(64), key: "audio/private.m4a" });
+    const driver = new DedicatedAudioRoomDriver(space as unknown as ICommunicationSpace, livekit as unknown as LiveKitService, resolve, async () => undefined, transfer);
+    return { driver, livekit, space, resolve, transfer };
 }
 describe("dedicated audio room", () => {
     afterEach(() => vi.unstubAllEnvs());
@@ -36,6 +38,9 @@ describe("dedicated audio room", () => {
         await f.driver.stop({ quarantine: true });
         expect(f.livekit.stopRecording).toHaveBeenCalledWith("egress-1");
         expect(f.livekit.confirmRecordingStopped).toHaveBeenCalledOnce();
+        expect(f.driver.getFinalArtifact()?.sourceKey).toBe(`quarantine/${recordingId}.mp4`);
+        expect(f.transfer).toHaveBeenCalledOnce();
+        expect(f.driver.getTransferred()?.bytes).toBe(5);
         expect(f.livekit.stopRecording.mock.invocationCallOrder[0]).toBeLessThan(f.livekit.deleteRecordingRoomAndConfirm.mock.invocationCallOrder[0]);
     });
     it("never starts when a member cannot be resolved or participants do not join", async () => {

@@ -30,6 +30,7 @@ import type { ManagedRecordingState } from "./RecordingManager";
 import { metadataProcessor } from "./MetadataProcessorInit";
 import { DedicatedAudioRoomDriver } from "./DedicatedAudioRoomDriver";
 import { automaticAudioFrontendUrl } from "./AutomaticAudioFrontendUrl";
+import { createAutomaticAudioTransfer } from "./AutomaticAudioStorage";
 import { AutomaticAudioLifecycle } from "./AutomaticAudioLifecycle";
 import { AutomaticAudioJournal } from "./AutomaticAudioJournal";
 import { JournaledAudioDriver } from "./JournaledAudioDriver";
@@ -78,10 +79,11 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         const journalClientId = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_CF_CLIENT_ID;
         const journalClientSecret = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_CF_CLIENT_SECRET;
         const frontendUrl = automaticAudioFrontendUrl(process.env.RAYVEN_AUTO_AUDIO_LIVEKIT_FRONTEND_URL);
+        const transfer = createAutomaticAudioTransfer(process.env);
         const enabled = process.env.RAYVEN_AUTO_AUDIO_ENABLED === "true" &&
             process.env.RAYVEN_AUTO_AUDIO_ONLY === "true" && process.env.RAYVEN_AUTO_AUDIO_DEDICATED_ROOM === "true" && isVerifiedBubble &&
             Boolean(journalUrl && journalKey && journalClientId && journalClientSecret) &&
-            Boolean(LIVEKIT_HOST && LIVEKIT_API_KEY && LIVEKIT_API_SECRET && PLAY_URL && frontendUrl);
+            Boolean(LIVEKIT_HOST && LIVEKIT_API_KEY && LIVEKIT_API_SECRET && PLAY_URL && frontendUrl && transfer);
         this.communicationManager = new CommunicationManager(this, enabled ? {
             automaticAudioFactory: () => {
                 const host = LIVEKIT_HOST ?? "";
@@ -95,6 +97,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                     this,
                     livekit,
                     (id, subject) => authenticatedSubject(id) === subject ? this.getUser(id) : undefined,
+                    undefined,
+                    transfer,
                 );
                 return {
                     authenticatedSubject,
@@ -106,6 +110,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                         }),
                         () => driver.getEgressId(),
                         () => this.audioMembershipRevision,
+                        () => driver.getTransferred(),
                     )),
                 };
             },

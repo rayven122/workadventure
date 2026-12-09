@@ -15,6 +15,7 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         private readonly createJournal: () => AutomaticAudioJournal,
         private readonly getEgressId: () => string | undefined,
         private readonly membershipRevision: () => number = () => 0,
+        private readonly getTransferred: () => { sha256: string; key: string; bytes: number } | undefined = () => undefined,
     ) {}
 
     async start(participants: readonly AudioParticipant[]): Promise<void> {
@@ -69,7 +70,9 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             // because the audit service is unavailable.
             await this.driver.stop(options);
             if (journalFailed) throw new Error("audio_journal_unresolved");
-            await journal.closed(egressId);
+            const output = this.getTransferred();
+            if (!output) throw new Error("audio_transfer_unavailable");
+            await journal.closed(egressId, output);
             this.current = undefined;
         } catch (error) {
             this.failed = true;

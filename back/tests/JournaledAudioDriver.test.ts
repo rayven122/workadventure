@@ -3,11 +3,12 @@ import type { AutomaticAudioJournal } from "../src/Model/AutomaticAudioJournal";
 import { JournaledAudioDriver } from "../src/Model/JournaledAudioDriver";
 
 const members = [{ spaceUserId: "a", subject: "user:a", email: "a@example.test" }, { spaceUserId: "b", subject: "user:b", email: "b@example.test" }];
+const output = { sha256: "a".repeat(64), key: "audio/test.m4a", bytes: 5 };
 
 function setup() {
     const journal = { intent: vi.fn().mockResolvedValue(undefined), dirty: vi.fn().mockResolvedValue(undefined), closed: vi.fn().mockResolvedValue(undefined) };
     const driver = { start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined) };
-    const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal, () => "egress");
+    const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal, () => "egress", () => 0, () => output);
     return { journal, driver, wrapped };
 }
 
@@ -19,7 +20,7 @@ describe("journaled automatic audio", () => {
         expect(journal.intent.mock.invocationCallOrder[0]).toBeLessThan(driver.start.mock.invocationCallOrder[0]);
         expect(journal.dirty.mock.invocationCallOrder[0]).toBeLessThan(driver.stop.mock.invocationCallOrder[0]);
         expect(driver.stop.mock.invocationCallOrder[0]).toBeLessThan(journal.closed.mock.invocationCallOrder[0]);
-        expect(journal.closed).toHaveBeenCalledWith("egress");
+        expect(journal.closed).toHaveBeenCalledWith("egress", output);
     });
 
     it("does not start or retry when the intent response is ambiguous", async () => {
@@ -44,7 +45,7 @@ describe("journaled automatic audio", () => {
         let revision = 0;
         const { journal, driver } = setup();
         journal.intent.mockImplementationOnce(async () => { revision++; });
-        const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal, () => "egress", () => revision);
+        const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal, () => "egress", () => revision, () => output);
         await expect(wrapped.start(members)).rejects.toThrow("audio_membership_changed_before_start");
         expect(driver.start).not.toHaveBeenCalled();
         expect(journal.dirty).toHaveBeenCalledOnce();
@@ -54,7 +55,7 @@ describe("journaled automatic audio", () => {
         let revision = 0;
         const { journal, driver } = setup();
         driver.start.mockImplementationOnce(async () => { revision++; });
-        const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal, () => "egress", () => revision);
+        const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal, () => "egress", () => revision, () => output);
         await expect(wrapped.start(members)).rejects.toThrow("audio_membership_changed_during_start");
         expect(journal.dirty).toHaveBeenCalledOnce();
         expect(driver.stop).toHaveBeenCalledOnce();

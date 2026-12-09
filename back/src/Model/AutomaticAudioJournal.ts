@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { SignJWT } from "jose";
 import type { AudioParticipant } from "./AutomaticAudioLifecycle";
+import { audioTargetKey } from "./AutomaticAudioArtifact";
 
 type JournalKind = "intent" | "dirty" | "closed";
 type JournalState = "new" | "recording" | "dirty" | "closed" | "failed";
@@ -59,11 +60,12 @@ export class AutomaticAudioJournal {
         });
     }
 
-    closed(egressId: string): Promise<void> {
+    closed(egressId: string, output: { sha256: string; key: string; bytes: number }): Promise<void> {
         return this.enqueue(async () => {
             if (this.state !== "recording" && this.state !== "dirty") throw new Error("audio_journal_state_invalid");
             if (!/^[A-Za-z0-9_.:@+-]{1,200}$/.test(egressId)) throw new Error("audio_journal_egress_invalid");
-            await this.post("closed", { egressId });
+            if (!/^[a-f0-9]{64}$/.test(output.sha256) || output.key !== audioTargetKey(this.recordingId) || !Number.isSafeInteger(output.bytes) || output.bytes <= 0) throw new Error("audio_journal_output_invalid");
+            await this.post("closed", { egressId, sha256: output.sha256, audioKey: output.key, bytes: output.bytes });
             this.state = "closed";
         });
     }
