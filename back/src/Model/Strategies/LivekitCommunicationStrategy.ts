@@ -8,6 +8,7 @@ import type { ICommunicationSpace } from "../Interfaces/ICommunicationSpace";
 import type { IRecordableStrategy } from "../Interfaces/ICommunicationStrategy";
 import type { LiveKitService, RecordingStartInfo } from "../Services/LivekitService";
 import { withRecordingOperationLock } from "../RecordingOperationLock";
+import { stopAndConfirmEgress } from "../Services/StopAndConfirmEgress";
 
 export class LivekitCommunicationStrategy implements IRecordableStrategy {
     private usersReady: Set<string> = new Set();
@@ -237,9 +238,14 @@ export class LivekitCommunicationStrategy implements IRecordableStrategy {
     }
 
     private async sendGuardedInvitation(user: SpaceUser): Promise<void> {
-        // The stop API returning does not establish that Egress has finished.
-        // Refuse new tokens while any session remains, including stopping.
-        if (this.space.getRecordingState().isRecording) throw new Error("Media admission blocked during recording");
+        if (this.space.getRecordingState().isRecording) {
+            const egressId = this.space.getRecordingEgressId?.();
+            if (!egressId) throw new Error("Media admission blocked: recording identity is unknown");
+            await stopAndConfirmEgress(
+                () => this.space.stopRecordingByServer(),
+                () => this.livekitService.confirmRecordingStopped(egressId, this.space.getSpaceName()),
+            );
+        }
         return this.sendInvitation(user);
     }
 

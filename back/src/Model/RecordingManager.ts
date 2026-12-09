@@ -34,6 +34,7 @@ export interface ManagedRecordingState {
 }
 
 export interface IRecordingManager {
+    getRecordingEgressId?(): string | undefined;
     approveRecordingFor(user: SpaceUser): void;
     getRecordingState(): ManagedRecordingState;
     startRecording(user: SpaceUser): Promise<void>;
@@ -170,6 +171,10 @@ export class RecordingManager implements IRecordingManager {
 
     public getRecordingState(): ManagedRecordingState {
         return this.buildStateSnapshot();
+    }
+
+    public getRecordingEgressId(): string | undefined {
+        return this.getPrimarySession()?.egressId;
     }
 
     public get isRecording(): boolean {
