@@ -29,6 +29,7 @@ import type { ICommunicationSpace } from "./Interfaces/ICommunicationSpace";
 import type { ManagedRecordingState } from "./RecordingManager";
 import { metadataProcessor } from "./MetadataProcessorInit";
 import { DedicatedAudioRoomDriver } from "./DedicatedAudioRoomDriver";
+import { automaticAudioFrontendUrl } from "./AutomaticAudioFrontendUrl";
 import { AutomaticAudioLifecycle } from "./AutomaticAudioLifecycle";
 import { AutomaticAudioJournal } from "./AutomaticAudioJournal";
 import { JournaledAudioDriver } from "./JournaledAudioDriver";
@@ -76,14 +77,15 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         const journalKey = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_KEY;
         const journalClientId = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_CF_CLIENT_ID;
         const journalClientSecret = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_CF_CLIENT_SECRET;
+        const frontendUrl = automaticAudioFrontendUrl(process.env.RAYVEN_AUTO_AUDIO_LIVEKIT_FRONTEND_URL);
         const enabled = process.env.RAYVEN_AUTO_AUDIO_ENABLED === "true" &&
             process.env.RAYVEN_AUTO_AUDIO_ONLY === "true" && process.env.RAYVEN_AUTO_AUDIO_DEDICATED_ROOM === "true" && isVerifiedBubble &&
             Boolean(journalUrl && journalKey && journalClientId && journalClientSecret) &&
-            Boolean(LIVEKIT_HOST && LIVEKIT_API_KEY && LIVEKIT_API_SECRET && PLAY_URL);
+            Boolean(LIVEKIT_HOST && LIVEKIT_API_KEY && LIVEKIT_API_SECRET && PLAY_URL && frontendUrl);
         this.communicationManager = new CommunicationManager(this, enabled ? {
             automaticAudioFactory: () => {
                 const host = LIVEKIT_HOST ?? "";
-                const livekit = new LiveKitService(host, LIVEKIT_API_KEY ?? "", LIVEKIT_API_SECRET ?? "", host.replace("http", "ws"), PLAY_URL);
+                const livekit = new LiveKitService(host, LIVEKIT_API_KEY ?? "", LIVEKIT_API_SECRET ?? "", frontendUrl ?? "", PLAY_URL);
                 const authenticatedSubject = (spaceUserId: string) => {
                     const user = this.getUser(spaceUserId);
                     if (!user || !this.isVerifiedBubbleMember(user.uuid)) return undefined;
