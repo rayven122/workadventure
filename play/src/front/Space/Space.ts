@@ -406,6 +406,10 @@ export class Space implements SpaceInterface {
         this._connection.emitUpdateSpaceMetadata(this.name, Object.fromEntries(metadata.entries()));
     }
 
+    public async approveRecordingConsent(): Promise<void> {
+        await this._connection.approveRecordingConsent(this.name);
+    }
+
     public async startRecording(): Promise<void> {
         await this._connection.startRecording(this.name);
     }

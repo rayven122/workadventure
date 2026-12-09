@@ -33,6 +33,7 @@ export interface ManagedRecordingState {
 }
 
 export interface IRecordingManager {
+    approveRecordingFor(user: SpaceUser): void;
     getRecordingState(): ManagedRecordingState;
     startRecording(user: SpaceUser): Promise<void>;
     stopRecording(user: SpaceUser): Promise<SpaceUser | null>;

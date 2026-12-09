@@ -79,6 +79,7 @@ describe("CommunicationManager", () => {
 
     const createRecordingManager = (): IRecordingManager & { mocks: Record<string, ReturnType<typeof vi.fn>> } => {
         const mocks = {
+            approveRecordingFor: vi.fn(),
             getRecordingState: vi.fn().mockReturnValue({ isRecording: false, recorder: null, status: "idle" }),
             startRecording: vi.fn().mockResolvedValue(undefined),
             stopRecording: vi.fn().mockResolvedValue(undefined),
@@ -94,6 +95,7 @@ describe("CommunicationManager", () => {
         };
 
         return {
+            approveRecordingFor: mocks.approveRecordingFor,
             getRecordingState: mocks.getRecordingState,
             startRecording: mocks.startRecording,
             stopRecording: mocks.stopRecording,

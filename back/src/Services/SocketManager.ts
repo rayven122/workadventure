@@ -719,6 +719,7 @@ export class SocketManager {
                 case "deleteRecordingQuery":
                 case "getSignedUrlQuery":
                 case "startRecordingQuery":
+                case "approveRecordingConsentQuery":
                 case "stopRecordingQuery":
                 case "enterChatRoomAreaQuery": {
                     break;

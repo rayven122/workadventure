@@ -2,6 +2,7 @@ import type { HandleLivekitWebhookRequest, MeetingConnectionRestartMessage, Spac
 import type { ManagedRecordingState } from "../RecordingManager";
 
 export interface ICommunicationManager {
+    approveRecordingFor(user: SpaceUser): void;
     getRecordingState(): ManagedRecordingState;
     handleUserAdded(user: SpaceUser): Promise<void>;
     handleUserDeleted(user: SpaceUser): Promise<void>;
