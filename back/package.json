@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "tsx watch --inspect=0.0.0.0:9229 src/server.ts",
     "runprod": "tsx src/server.ts",
+    "recover-audio": "tsx src/automatic-audio-recovery.ts",
     "profile": "node --prof --import tsx src/server.ts",
     "typecheck": "tsc --noEmit",
     "test": "PLAY_URL=http://play.workadventure.localhost ADMIN_URL= vitest --config vitest.config.ts ",
@@ -43,6 +44,7 @@
   "homepage": "https://github.com/thecodingmachine/workadventure#readme",
   "dependencies": {
     "@anatine/zod-openapi": "^2.2.8",
+    "@aws-sdk/client-s3": "^3.1054.0",
     "@grpc/grpc-js": "^1.14.4",
     "@grpc/proto-loader": "0.8.1",
     "@sentry/node": "^10.54.0",

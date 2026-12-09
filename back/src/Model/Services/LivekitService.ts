@@ -18,6 +18,7 @@ import type { CreateOptions, EgressInfo, EncodedOutputs, WebhookEvent } from "li
 import * as Sentry from "@sentry/node";
 import { confirmEgressStopped } from "./ConfirmEgressStopped";
 import type { RecordingRoomAccess } from "../RecordingRoomAccess";
+import { readFinalAudioArtifact, type FinalAudioArtifact } from "../AutomaticAudioArtifact";
 import {
     LIVEKIT_RECORDING_S3_ENDPOINT,
     LIVEKIT_RECORDING_S3_BUCKET,
@@ -295,6 +296,13 @@ export class LiveKitService {
     async confirmRecordingStopped(egressId: string, spaceName: string): Promise<boolean> {
         const roomName = getLivekitRoomName(spaceName);
         return confirmEgressStopped(egressId, roomName, () => this.egressClient.listEgress({ egressId }));
+    }
+
+    /** Read exact terminal Egress metadata, never treating a stop request as a finished file. */
+    async getFinalAudioArtifact(egressId: string, roomName: string, recordingId: string): Promise<FinalAudioArtifact> {
+        const entries = await this.egressClient.listEgress({ egressId });
+        if (entries.length !== 1 || !entries[0]) throw new Error("audio_egress_not_complete");
+        return readFinalAudioArtifact(entries[0], egressId, getLivekitRoomName(roomName), recordingId);
     }
 
     async stopRecording(egressId?: string): Promise<void> {

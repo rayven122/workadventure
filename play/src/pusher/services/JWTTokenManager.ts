@@ -21,6 +21,7 @@ export const AuthTokenData = z.object({
         .optional(),
     matrixUserId: z.string().optional(),
     authenticatedSubject: z.string().optional(),
+    authenticatedEmail: z.string().email().optional(),
 });
 export type AuthTokenData = z.infer<typeof AuthTokenData>;
 
@@ -68,8 +69,9 @@ export class JWTTokenManager {
         tags?: string[],
         matrixUserId?: string,
         authenticatedSubject?: string,
+        authenticatedEmail?: string,
     ): Promise<string> {
-        return new SignJWT({ identifier, accessToken, username, locale, tags, matrixUserId, authenticatedSubject })
+        return new SignJWT({ identifier, accessToken, username, locale, tags, matrixUserId, authenticatedSubject, authenticatedEmail })
             .setExpirationTime("30d")
             .setProtectedHeader({ alg: "HS256" })
             .sign(secret);

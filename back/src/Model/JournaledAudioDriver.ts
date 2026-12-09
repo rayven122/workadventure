@@ -9,12 +9,16 @@ import { AutomaticAudioJournal } from "./AutomaticAudioJournal";
 export class JournaledAudioDriver implements AudioLifecycleDriver {
     private current: AutomaticAudioJournal | undefined;
     private failed = false;
+    private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+    private heartbeatPending = false;
+    private stopPromise: Promise<void> | undefined;
 
     constructor(
         private readonly driver: AudioLifecycleDriver,
         private readonly createJournal: () => AutomaticAudioJournal,
         private readonly getEgressId: () => string | undefined,
         private readonly membershipRevision: () => number = () => 0,
+        private readonly getTransferred: () => { sha256: string; key: string; bytes: number } | undefined = () => undefined,
     ) {}
 
     async start(participants: readonly AudioParticipant[]): Promise<void> {
@@ -36,7 +40,10 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             throw new Error("audio_membership_changed_before_start");
         }
         try {
-            await this.driver.start(participants);
+            await this.driver.start(participants, journal.recordingId, {
+                room: (name) => journal.room(name),
+                started: (name, id) => journal.started(name, id),
+            });
         } catch (error) {
             // A failed start may still have created an Egress remotely. It is
             // unsafe to retry or mark closed without authoritative recovery.
@@ -50,9 +57,29 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             try { await this.stop({ quarantine: true }); } finally { this.failed = true; }
             throw new Error("audio_membership_changed_during_start");
         }
+        // A recovery process may stop an Egress after the durable lease expires.
+        // If we lose the lease, stop immediately and never restart locally.
+        this.heartbeatTimer = setInterval(() => {
+            if (this.heartbeatPending) return;
+            this.heartbeatPending = true;
+            void journal.heartbeat().catch(async () => {
+                try { await this.stop({ quarantine: true }); } catch { /* reconciliation is required */ }
+                this.failed = true;
+            }).finally(() => { this.heartbeatPending = false; });
+        }, 30_000);
+        this.heartbeatTimer.unref();
     }
 
     async stop(options: { quarantine: true }): Promise<void> {
+        if (this.stopPromise) return this.stopPromise;
+        if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+        this.heartbeatTimer = undefined;
+        const operation = this.stopOnce(options);
+        this.stopPromise = operation;
+        try { await operation; } finally { if (this.stopPromise === operation) this.stopPromise = undefined; }
+    }
+
+    private async stopOnce(options: { quarantine: true }): Promise<void> {
         const journal = this.current;
         const egressId = this.getEgressId();
         if (!journal || !egressId || this.failed) throw new Error("audio_journal_unresolved");
@@ -69,7 +96,9 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             // because the audit service is unavailable.
             await this.driver.stop(options);
             if (journalFailed) throw new Error("audio_journal_unresolved");
-            await journal.closed(egressId);
+            const output = this.getTransferred();
+            if (!output) throw new Error("audio_transfer_unavailable");
+            await journal.closed(egressId, output);
             this.current = undefined;
         } catch (error) {
             this.failed = true;

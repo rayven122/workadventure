@@ -6,6 +6,28 @@ const two = { spaceUserId: "2", subject: "b" };
 const three = { spaceUserId: "3", subject: "c" };
 
 describe("automatic audio lifecycle", () => {
+    it("stops on close and refuses future reconciliation", async () => {
+        const driver = { start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined) };
+        const lifecycle = new AutomaticAudioLifecycle(driver);
+        await lifecycle.reconcile([one, two]);
+        await lifecycle.close();
+        expect(driver.stop).toHaveBeenCalledOnce();
+        await expect(lifecycle.reconcile([one, two])).rejects.toThrow("audio_lifecycle_closed");
+    });
+    it("waits for a start already in progress before stopping on close", async () => {
+        let finishStart: (() => void) | undefined;
+        const driver = { start: vi.fn(() => new Promise<void>((resolve) => { finishStart = resolve; })), stop: vi.fn().mockResolvedValue(undefined) };
+        const lifecycle = new AutomaticAudioLifecycle(driver);
+        const starting = lifecycle.reconcile([one, two]);
+        await Promise.resolve();
+        const closing = lifecycle.close();
+        expect(driver.stop).not.toHaveBeenCalled();
+        if (!finishStart) throw new Error("start_not_called");
+        finishStart();
+        await starting;
+        await closing;
+        expect(driver.stop).toHaveBeenCalledOnce();
+    });
     it("starts for two participants, avoids duplicates, and stops when conversation ends", async () => {
         const driver = { start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined) };
         const lifecycle = new AutomaticAudioLifecycle(driver);

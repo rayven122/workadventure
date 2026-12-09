@@ -112,6 +112,7 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
                     user: spaceUser,
                     filterType: filterType,
                     authenticatedSubject: socketData.authenticatedSubject,
+                    authenticatedEmail: socketData.authenticatedEmail,
                 },
             });
 
