@@ -185,6 +185,43 @@ describe("LiveKitService", () => {
         expect(getTrackedRecordings(service).has("egress-1")).toBe(true);
     });
 
+    it("requests audio only and never includes image output when audio-only mode is enabled", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_S3_ENDPOINT", "https://quarantine.invalid");
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_S3_ACCESS_KEY", "test-key");
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_S3_SECRET_KEY", "test-secret");
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_S3_REGION", "test-region");
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_S3_BUCKET", "isolated-bucket");
+        const start = vi.fn().mockResolvedValue({ egressId: "e1", roomName: "room" });
+        const service = createService(vi.fn(), start);
+        await service.startRecording("room", SpaceUser.fromPartial({ spaceUserId: "u1", uuid: "u1" }), "folder", "session", undefined, true);
+        const [, outputs, options] = start.mock.calls[0];
+        expect(outputs.file).toBeDefined();
+        expect(outputs.images).toBeUndefined();
+        expect(options.audioOnly).toBe(true);
+        expect(options.layout).toBeUndefined();
+    });
+
+    it("rejects automatic recording before Egress when quarantine storage is missing", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_S3_BUCKET", "");
+        const start = vi.fn();
+        const service = createService(vi.fn(), start);
+        await expect(service.startRecording("room", SpaceUser.fromPartial({ spaceUserId: "u", uuid: "u" }), "folder", "session", undefined, true)).rejects.toThrow("Failed to start recording");
+        expect(start).not.toHaveBeenCalled();
+    });
+
+    it("keeps manual video recording unchanged when automatic audio is enabled", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
+        const start = vi.fn().mockResolvedValue({ egressId: "e1", roomName: "room" });
+        const service = createService(vi.fn(), start);
+        await service.startRecording("room", SpaceUser.fromPartial({ spaceUserId: "u", uuid: "u" }), "folder", "manual");
+        const [, outputs, options] = start.mock.calls[0];
+        expect(outputs.images).toBeDefined();
+        expect(options.layout).toBe("grid");
+        expect(options.audioOnly).toBeUndefined();
+    });
+
     it("normalizes signed LiveKit egress webhooks into recording webhook requests", async () => {
         const receive = vi.fn().mockResolvedValue({
             event: "egress_ended",

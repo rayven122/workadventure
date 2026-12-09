@@ -834,6 +834,8 @@ message AddSpaceUserQuery {
   string spaceName = 1;
   SpaceUser user = 2;
   FilterType filterType = 3;
+  // Server-to-server only. Never copy this into SpaceUser or broadcast it.
+  optional string authenticatedSubject = 4;
 }
 
 message RemoveSpaceUserQuery { 

@@ -28,6 +28,10 @@ import type { ICommunicationManager } from "./Interfaces/ICommunicationManager";
 import type { ICommunicationSpace } from "./Interfaces/ICommunicationSpace";
 import type { ManagedRecordingState } from "./RecordingManager";
 import { metadataProcessor } from "./MetadataProcessorInit";
+import { AutomaticAudioDriver } from "./AutomaticAudioDriver";
+import { AutomaticAudioLifecycle } from "./AutomaticAudioLifecycle";
+import { LiveKitService } from "./Services/LivekitService";
+import { LIVEKIT_API_KEY, LIVEKIT_API_SECRET, LIVEKIT_HOST, PLAY_URL } from "../Enum/EnvironmentVariable";
 
 const debug = Debug("space");
 
@@ -39,6 +43,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     private metadata: Map<string, unknown>;
     private communicationManager: ICommunicationManager;
     private usersToNotify: Map<SpacesWatcher, Map<string, SpaceUser>>;
+    // Server-only identity; never included in participant broadcasts.
+    private readonly authenticatedSubjects = new Map<string, string>();
     // Number of users publishing at least one stream (camera, screen or microphone)
     private _nbPublishers = 0;
     // Number of users (number of users in this space)
@@ -53,13 +59,36 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         private _propertiesToSync: string[],
         public readonly world: string,
         private _spaceUpdatedSubject = clientEventsEmitter.spaceUpdatedSubject,
+        private readonly isVerifiedBubbleMember: (uuid: string) => boolean = () => false,
+        isVerifiedBubble = false,
     ) {
         this.name = name;
         this.users = new Map<SpacesWatcher, Map<SpaceUser["spaceUserId"], SpaceUser>>();
         //equivalent of watchers in the pusher
         this.usersToNotify = new Map<SpacesWatcher, Map<SpaceUser["spaceUserId"], SpaceUser>>();
         this.metadata = new Map<string, unknown>();
-        this.communicationManager = new CommunicationManager(this);
+        const enabled = process.env.RAYVEN_AUTO_AUDIO_ENABLED === "true" &&
+            process.env.RAYVEN_AUTO_AUDIO_ONLY === "true" && isVerifiedBubble &&
+            Boolean(LIVEKIT_HOST && LIVEKIT_API_KEY && LIVEKIT_API_SECRET && PLAY_URL);
+        this.communicationManager = new CommunicationManager(this, enabled ? {
+            automaticAudioFactory: (recordings) => {
+                const host = LIVEKIT_HOST ?? "";
+                const livekit = new LiveKitService(host, LIVEKIT_API_KEY ?? "", LIVEKIT_API_SECRET ?? "", host.replace("http", "ws"), PLAY_URL);
+                const authenticatedSubject = (spaceUserId: string) => {
+                    const user = this.getUser(spaceUserId);
+                    if (!user || !this.isVerifiedBubbleMember(user.uuid)) return undefined;
+                    return this.getAuthenticatedSubject(spaceUserId);
+                };
+                return {
+                    authenticatedSubject,
+                    lifecycle: new AutomaticAudioLifecycle(new AutomaticAudioDriver(
+                        recordings,
+                        (id, subject) => authenticatedSubject(id) === subject ? this.getUser(id) : undefined,
+                        (egressId) => livekit.confirmRecordingStopped(egressId, this.getSpaceName()),
+                    )),
+                };
+            },
+        } : {});
         debug(`${name} => created`);
     }
 
@@ -108,6 +137,10 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public updateUser(sourceWatcher: SpacesWatcher, spaceUser: SpaceUser, updateMask: string[]) {
+        if (updateMask.includes("uuid") || updateMask.includes("isLogged")) {
+            this.authenticatedSubjects.delete(spaceUser.spaceUserId);
+            this.communicationManager.handleAutomaticIdentityChanged?.();
+        }
         // A change can turn a previously filtered user into a media publisher.
         this.assertAdmissionAllowed();
         try {
@@ -209,6 +242,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public removeUser(sourceWatcher: SpacesWatcher, spaceUserId: string): void {
+        // Drop on any removal; ambiguous/reconnected membership must re-authenticate.
+        this.authenticatedSubjects.delete(spaceUserId);
         let user: SpaceUser | undefined;
         try {
             const usersList = this.usersList(sourceWatcher);
@@ -335,6 +370,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     public removeWatcher(watcher: SpacesWatcher) {
         const spaceUsers = this.users.get(watcher);
         const spaceUsersToNotify = this.usersToNotify.get(watcher);
+
+        for (const userId of spaceUsers?.keys() ?? []) this.authenticatedSubjects.delete(userId);
 
         this.users.delete(watcher);
         this.usersToNotify.delete(watcher);
@@ -577,6 +614,10 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
 
     public syncUsersFromPusher(watcher: SpacesWatcher, users: SpaceUser[]) {
         this.assertAdmissionAllowed();
+        // A resync has no authenticated subjects. Never reuse prior identities.
+        for (const userId of this.users.get(watcher)?.keys() ?? []) this.authenticatedSubjects.delete(userId);
+        for (const user of users) this.authenticatedSubjects.delete(user.spaceUserId);
+        this.communicationManager.handleAutomaticIdentityChanged?.();
         this.users.set(watcher, new Map<string, SpaceUser>(users.map((user) => [user.spaceUserId, user])));
     }
 
@@ -609,7 +650,23 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                         throw new Error("Filter type mismatch when adding user to space");
                     }
 
-                    this.addUser(watcher, spaceQueryMessage.query.addSpaceUserQuery.user);
+                    const incoming = spaceQueryMessage.query.addSpaceUserQuery;
+                    const subject = incoming.authenticatedSubject;
+                    const user = incoming.user;
+                    if (!user) throw new Error("SpaceQueryMessage has no user");
+                    // Only server-verified OIDC sessions can supply an identity.
+                    // A missing subject is not a person and cannot be recorded.
+                    if (user.isLogged && subject?.startsWith("user:") && subject.length > 5) {
+                        this.authenticatedSubjects.set(user.spaceUserId, subject);
+                    } else {
+                        this.authenticatedSubjects.delete(user.spaceUserId);
+                    }
+                    try {
+                        this.addUser(watcher, user);
+                    } catch (error) {
+                        this.authenticatedSubjects.delete(user.spaceUserId);
+                        throw error;
+                    }
                     this._spaceUpdatedSubject.next(this);
                     return {
                         answer: {
@@ -722,6 +779,11 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         return Array.from(this.users.values())
             .flatMap((users: Map<string, SpaceUser>) => Array.from(users.values()))
             .find((user: SpaceUser) => user.spaceUserId === spaceUserId);
+    }
+
+    /** Identity is available only while the authenticated user remains present. */
+    public getAuthenticatedSubject(spaceUserId: string): string | undefined {
+        return this.getUser(spaceUserId) ? this.authenticatedSubjects.get(spaceUserId) : undefined;
     }
 
     public getSpaceName(): string {

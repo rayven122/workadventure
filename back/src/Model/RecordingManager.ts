@@ -16,6 +16,7 @@ import { withRecordingOperationLock } from "./RecordingOperationLock";
 export type RecordingStatus = "idle" | "starting" | "recording" | "stopping";
 
 interface RecordingSession {
+    audioOnly: boolean;
     createdAt: number;
     egressId?: string;
     expectedRoomName: string;
@@ -37,7 +38,7 @@ export interface IRecordingManager {
     getRecordingEgressId?(): string | undefined;
     approveRecordingFor(user: SpaceUser): void;
     getRecordingState(): ManagedRecordingState;
-    startRecording(user: SpaceUser): Promise<void>;
+    startRecording(user: SpaceUser, audioOnly?: boolean): Promise<void>;
     stopRecording(user: SpaceUser): Promise<SpaceUser | null>;
     stopRecordingByServer(): Promise<SpaceUser | null>;
     stopRecordingIfRecorderMatches(spaceUserId: string): Promise<SpaceUser | null>;
@@ -66,14 +67,14 @@ export class RecordingManager implements IRecordingManager {
         private readonly _lifecycleManager: IStateLifecycleManager,
     ) {}
 
-    public async startRecording(user: SpaceUser): Promise<void> {
+    public async startRecording(user: SpaceUser, audioOnly = false): Promise<void> {
         if (process.env.RAYVEN_RECORDING_CONSENT_REQUIRED === "true") {
-            return withRecordingOperationLock(this._space, () => this.startRecordingLocked(user));
+            return withRecordingOperationLock(this._space, () => this.startRecordingLocked(user, audioOnly));
         }
-        return this.startRecordingLocked(user);
+        return this.startRecordingLocked(user, audioOnly);
     }
 
-    private async startRecordingLocked(user: SpaceUser): Promise<void> {
+    private async startRecordingLocked(user: SpaceUser, audioOnly: boolean): Promise<void> {
         // RAYVEN's consent flow is not yet connected to media admission. Fail
         // closed even if an operator accidentally configures LiveKit Egress.
         if (!recordingAvailable(process.env.RAYVEN_RECORDING_CONSENT_REQUIRED)) {
@@ -82,10 +83,11 @@ export class RecordingManager implements IRecordingManager {
         const primarySession = this.getPrimarySession();
 
         if (!primarySession) {
-            const session = this.createSession(user);
+            const session = this.createSession(user, audioOnly);
             return this.runStart(session);
         }
 
+        if (primarySession.audioOnly !== audioOnly) throw new Error("Recording mode mismatch");
         if (primarySession.recorder.spaceUserId !== user.spaceUserId) {
             switch (primarySession.status) {
                 case "starting":
@@ -254,8 +256,9 @@ export class RecordingManager implements IRecordingManager {
         };
     }
 
-    private createSession(recorder: SpaceUser): RecordingSession {
+    private createSession(recorder: SpaceUser, audioOnly: boolean): RecordingSession {
         const session: RecordingSession = {
+            audioOnly,
             createdAt: Date.now(),
             expectedRoomName: getLivekitRoomName(this._space.getSpaceName()),
             recorder,
@@ -326,6 +329,7 @@ export class RecordingManager implements IRecordingManager {
                 const recordingStartInfo = await currentState.handleStartRecording(
                     session.recorder,
                     session.recordingSessionId,
+                    ...(session.audioOnly ? ([true] as const) : ([] as const)),
                 );
                 this.reconcileStartResult(
                     session.recordingSessionId,
@@ -432,6 +436,7 @@ export class RecordingManager implements IRecordingManager {
         const recordingStartInfo = await recordableState.handleStartRecording(
             session.recorder,
             session.recordingSessionId,
+            ...(session.audioOnly ? ([true] as const) : ([] as const)),
         );
         this.reconcileStartResult(session.recordingSessionId, recordingStartInfo.egressId, recordingStartInfo.roomName);
     }

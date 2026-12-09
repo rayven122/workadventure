@@ -8,6 +8,7 @@ import {
 } from "@workadventure/messages";
 import type { InitialStateFactory } from "../src/Model/CommunicationManager";
 import { CommunicationManager } from "../src/Model/CommunicationManager";
+import { AutomaticAudioLifecycle } from "../src/Model/AutomaticAudioLifecycle";
 import { CommunicationType } from "../src/Model/Types/CommunicationTypes";
 import type { ICommunicationSpace } from "../src/Model/Interfaces/ICommunicationSpace";
 import type { ICommunicationState } from "../src/Model/Interfaces/ICommunicationState";
@@ -243,6 +244,25 @@ describe("CommunicationManager", () => {
     });
 
     describe("handleUserAdded", () => {
+        it("reconciles authenticated membership on join and leave when a driver is explicitly supplied", async () => {
+            const driver = { start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined) };
+            const manager = new CommunicationManager(createSpace(), {
+                userRegistry: new UserRegistry(),
+                lifecycleManager: createLifecycleManager(createState(CommunicationType.WEBRTC)),
+                policy: createPolicy(false),
+                automaticAudio: {
+                    lifecycle: new AutomaticAudioLifecycle(driver),
+                    authenticatedSubject: (id) => new Map([["user_1", "user:a"], ["user_2", "user:b"]]).get(id),
+                },
+            });
+            const first = createSpaceUser("user_1");
+            const second = createSpaceUser("user_2");
+            await manager.handleUserAdded(first);
+            await manager.handleUserAdded(second);
+            await vi.waitFor(() => expect(driver.start).toHaveBeenCalledTimes(1));
+            await manager.handleUserDeleted(second);
+            await vi.waitFor(() => expect(driver.stop).toHaveBeenCalledWith({ quarantine: true }));
+        });
         it("should add user to registry when user is added", async () => {
             const space = createSpace();
             const userRegistry = new UserRegistry();

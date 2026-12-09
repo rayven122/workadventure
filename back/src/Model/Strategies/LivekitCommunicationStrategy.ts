@@ -295,7 +295,7 @@ export class LivekitCommunicationStrategy implements IRecordableStrategy {
             Sentry.captureException(error);
         });
     }
-    async startRecording(user: SpaceUser, recordingSessionId: string): Promise<RecordingStartInfo> {
+    async startRecording(user: SpaceUser, recordingSessionId: string, audioOnly?: boolean): Promise<RecordingStartInfo> {
         if (!this.createRoomPromise) {
             console.warn("Room not created yet");
             Sentry.captureMessage("[LivekitCommunicationStrategy] Room not created yet when starting recording");
@@ -303,6 +303,7 @@ export class LivekitCommunicationStrategy implements IRecordableStrategy {
         }
 
         await this.createRoomPromise;
+        if (audioOnly) return await this.livekitService.startRecording(this.space.getSpaceName(), user, user.uuid, recordingSessionId, undefined, true);
         return await this.livekitService.startRecording(this.space.getSpaceName(), user, user.uuid, recordingSessionId);
     }
     async stopRecording(egressId?: string): Promise<void> {
