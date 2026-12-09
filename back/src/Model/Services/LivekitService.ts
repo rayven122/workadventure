@@ -165,6 +165,15 @@ export class LiveKitService {
         }
     }
 
+    /** Recording-only cleanup: unlike best-effort deleteRoom, failures propagate. */
+    async deleteRecordingRoomAndConfirm(roomName: string): Promise<void> {
+        if (!roomName.startsWith("rayven-recording-")) throw new Error("Not a recording room");
+        const name = getLivekitRoomName(roomName);
+        await this.roomServiceClient.deleteRoom(name);
+        const rooms = await this.roomServiceClient.listRooms([name]);
+        if (rooms.some((room) => room.name === name)) throw new Error("Recording room deletion was not confirmed");
+    }
+
     private getParticipantIdentity(participantName: string): string {
         return participantName;
     }

@@ -5,7 +5,7 @@ import { EgressStatus } from "livekit-server-sdk";
 import type { LivekitWebhookError } from "../src/Model/Services/LivekitService";
 import { LiveKitService } from "../src/Model/Services/LivekitService";
 
-function createService(stopEgress = vi.fn(), startRoomCompositeEgress = vi.fn(), receive = vi.fn(), listEgress = vi.fn()) {
+function createService(stopEgress = vi.fn(), startRoomCompositeEgress = vi.fn(), receive = vi.fn(), listEgress = vi.fn(), rooms = { deleteRoom: vi.fn(), listRooms: vi.fn() }) {
     return new LiveKitService(
         "http://livekit.local",
         "api-key",
@@ -14,9 +14,9 @@ function createService(stopEgress = vi.fn(), startRoomCompositeEgress = vi.fn(),
         "https://play.local",
         () =>
             ({
-                listRooms: vi.fn(),
+                listRooms: rooms.listRooms,
                 createRoom: vi.fn(),
-                deleteRoom: vi.fn(),
+                deleteRoom: rooms.deleteRoom,
             } as never),
         () =>
             ({
@@ -45,6 +45,18 @@ function getTrackedRecordings(service: LiveKitService): Map<string, EgressInfo> 
 
 describe("LiveKitService", () => {
     afterEach(() => vi.unstubAllEnvs());
+
+    it("propagates recording-room cleanup failure and confirms deletion", async () => {
+        const rooms = { deleteRoom: vi.fn().mockResolvedValue(undefined), listRooms: vi.fn().mockResolvedValue([{ name: "rayven-recording-1" }]) };
+        const service = createService(vi.fn(), vi.fn(), vi.fn(), vi.fn(), rooms);
+        await expect(service.deleteRecordingRoomAndConfirm("ordinary-room")).rejects.toThrow();
+        expect(rooms.deleteRoom).not.toHaveBeenCalled();
+        await expect(service.deleteRecordingRoomAndConfirm("rayven-recording-1")).rejects.toThrow("not confirmed");
+        rooms.listRooms.mockResolvedValueOnce([]);
+        await expect(service.deleteRecordingRoomAndConfirm("rayven-recording-1")).resolves.toBeUndefined();
+        rooms.deleteRoom.mockRejectedValueOnce(new Error("network"));
+        await expect(service.deleteRecordingRoomAndConfirm("rayven-recording-1")).rejects.toThrow("network");
+    });
 
     it("limits the lifetime of newly issued tokens in consent-required mode", async () => {
         vi.stubEnv("RAYVEN_RECORDING_CONSENT_REQUIRED", "true");

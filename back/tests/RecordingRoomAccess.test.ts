@@ -33,4 +33,18 @@ describe("RecordingRoomAccess", () => {
         expect(() => new RecordingRoomAccess([{ spaceUserId: "a", uuid: "" }])).toThrow();
         expect(() => new RecordingRoomAccess([{ spaceUserId: "a", uuid: "1" }, { spaceUserId: "a", uuid: "2" }])).toThrow();
     });
+
+    it("waits for a confirmed stop before room deletion and stays closed on failure", async () => {
+        const room = new RecordingRoomAccess([{ spaceUserId: "a", uuid: "one" }]);
+        const destroy = vi.fn().mockResolvedValue(undefined);
+        const stop = vi.fn().mockRejectedValueOnce(new Error("not confirmed")).mockResolvedValueOnce(undefined);
+        await expect(room.shutdown(stop, destroy)).rejects.toThrow("not confirmed");
+        expect(destroy).not.toHaveBeenCalled();
+        await expect(room.issueToken(user("a", "one"), vi.fn())).rejects.toThrow();
+        await room.shutdown(stop, destroy);
+        expect(destroy).toHaveBeenCalledOnce();
+        expect(destroy).toHaveBeenCalledWith(room.getRoomName());
+        await room.shutdown(stop, destroy);
+        expect(destroy).toHaveBeenCalledOnce();
+    });
 });

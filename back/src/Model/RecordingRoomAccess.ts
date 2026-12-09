@@ -13,6 +13,8 @@ export class RecordingRoomAccess {
     private readonly approved = new Map<string, string>();
     private readonly issued = new Set<string>();
     private closed = false;
+    private shutdownPromise: Promise<void> | undefined;
+    private destroyed = false;
 
     constructor(participants: readonly ApprovedParticipant[]) {
         if (participants.length === 0) throw new Error("Recording participants are required");
@@ -50,5 +52,26 @@ export class RecordingRoomAccess {
     /** Stops future issuance only. Issued tokens are not revoked. */
     public close(): void {
         this.closed = true;
+    }
+
+    /**
+     * Withdraw access immediately; destroy this room only after the exact Egress
+     * is known to be terminal. The caller must supply authenticated operations.
+     */
+    public async shutdown(stopAndConfirm: () => Promise<void>, destroyRoom: (name: string) => Promise<void>): Promise<void> {
+        this.close();
+        if (this.destroyed) return;
+        if (this.shutdownPromise) return this.shutdownPromise;
+        const operation = (async () => {
+            await stopAndConfirm();
+            await destroyRoom(this.roomName);
+            this.destroyed = true;
+        })();
+        this.shutdownPromise = operation;
+        try {
+            await operation;
+        } finally {
+            if (this.shutdownPromise === operation) this.shutdownPromise = undefined;
+        }
     }
 }
