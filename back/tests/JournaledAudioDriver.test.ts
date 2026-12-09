@@ -39,4 +39,26 @@ describe("journaled automatic audio", () => {
         expect(journal.closed).not.toHaveBeenCalled();
         await expect(wrapped.start(members)).rejects.toThrow("audio_journal_unresolved");
     });
+
+    it("does not start if membership changes while the intent is being committed", async () => {
+        let revision = 0;
+        const { journal, driver } = setup();
+        journal.intent.mockImplementationOnce(async () => { revision++; });
+        const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal, () => "egress", () => revision);
+        await expect(wrapped.start(members)).rejects.toThrow("audio_membership_changed_before_start");
+        expect(driver.start).not.toHaveBeenCalled();
+        expect(journal.dirty).toHaveBeenCalledOnce();
+    });
+
+    it("stops and quarantines if membership changes while Egress is starting", async () => {
+        let revision = 0;
+        const { journal, driver } = setup();
+        driver.start.mockImplementationOnce(async () => { revision++; });
+        const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal, () => "egress", () => revision);
+        await expect(wrapped.start(members)).rejects.toThrow("audio_membership_changed_during_start");
+        expect(journal.dirty).toHaveBeenCalledOnce();
+        expect(driver.stop).toHaveBeenCalledOnce();
+        expect(journal.closed).toHaveBeenCalledOnce();
+        await expect(wrapped.start(members)).rejects.toThrow("audio_journal_unresolved");
+    });
 });

@@ -14,11 +14,13 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         private readonly driver: AudioLifecycleDriver,
         private readonly createJournal: () => AutomaticAudioJournal,
         private readonly getEgressId: () => string | undefined,
+        private readonly membershipRevision: () => number = () => 0,
     ) {}
 
     async start(participants: readonly AudioParticipant[]): Promise<void> {
         if (this.failed || this.current) throw new Error("audio_journal_unresolved");
         const journal = this.createJournal();
+        const revision = this.membershipRevision();
         // No Egress request is allowed until the durable intent is acknowledged.
         try {
             await journal.intent(participants);
@@ -28,6 +30,11 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             throw error;
         }
         this.current = journal;
+        if (this.membershipRevision() !== revision) {
+            this.failed = true;
+            try { await journal.dirty(); } catch { /* leave intent for reconciliation */ }
+            throw new Error("audio_membership_changed_before_start");
+        }
         try {
             await this.driver.start(participants);
         } catch (error) {
@@ -36,6 +43,12 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             this.failed = true;
             try { await journal.dirty(); } catch { /* leave intent for reconciliation */ }
             throw error;
+        }
+        if (this.membershipRevision() !== revision) {
+            // A mutation happened while Egress was starting. Stop regardless
+            // of audit outcome; this segment can never establish membership.
+            try { await this.stop({ quarantine: true }); } finally { this.failed = true; }
+            throw new Error("audio_membership_changed_during_start");
         }
     }
 

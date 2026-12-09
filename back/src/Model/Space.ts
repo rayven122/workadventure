@@ -47,6 +47,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     private usersToNotify: Map<SpacesWatcher, Map<string, SpaceUser>>;
     // Server-only identity; never included in participant broadcasts.
     private readonly authenticatedSubjects = new Map<string, string>();
+    // This is only a local race detector, not a durable membership proof.
+    private audioMembershipRevision = 0;
     // Number of users publishing at least one stream (camera, screen or microphone)
     private _nbPublishers = 0;
     // Number of users (number of users in this space)
@@ -98,6 +100,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                             clientId: journalClientId ?? "", clientSecret: journalClientSecret ?? "",
                         }),
                         () => recordings.getRecordingEgressId?.(),
+                        () => this.audioMembershipRevision,
                     )),
                 };
             },
@@ -106,6 +109,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public addUser(sourceWatcher: SpacesWatcher, spaceUser: SpaceUser): void {
+        this.audioMembershipRevision++;
         this.assertAdmissionAllowed();
         try {
             const usersList = this.usersList(sourceWatcher);
@@ -150,6 +154,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public updateUser(sourceWatcher: SpacesWatcher, spaceUser: SpaceUser, updateMask: string[]) {
+        this.audioMembershipRevision++;
         if (updateMask.includes("uuid") || updateMask.includes("isLogged")) {
             this.authenticatedSubjects.delete(spaceUser.spaceUserId);
             this.communicationManager.handleAutomaticIdentityChanged?.();
@@ -255,6 +260,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public removeUser(sourceWatcher: SpacesWatcher, spaceUserId: string): void {
+        this.audioMembershipRevision++;
         // Drop on any removal; ambiguous/reconnected membership must re-authenticate.
         this.authenticatedSubjects.delete(spaceUserId);
         let user: SpaceUser | undefined;
@@ -381,6 +387,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public removeWatcher(watcher: SpacesWatcher) {
+        this.audioMembershipRevision++;
         const spaceUsers = this.users.get(watcher);
         const spaceUsersToNotify = this.usersToNotify.get(watcher);
 
@@ -626,6 +633,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public syncUsersFromPusher(watcher: SpacesWatcher, users: SpaceUser[]) {
+        this.audioMembershipRevision++;
         this.assertAdmissionAllowed();
         // A resync has no authenticated subjects. Never reuse prior identities.
         for (const userId of this.users.get(watcher)?.keys() ?? []) this.authenticatedSubjects.delete(userId);
