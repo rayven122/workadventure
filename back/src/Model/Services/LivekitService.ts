@@ -245,17 +245,18 @@ export class LiveKitService {
                 },
             });
 
-            const outputs: EncodedOutputs = {
-                file: videoOutput,
-                images: thumbnailOutput,
-            };
+            // 自動収録では映像やサムネイルを保存しない。手動録画の既存動作は維持する。
+            const audioOnly = process.env.RAYVEN_AUTO_AUDIO_ONLY === "true";
+            const outputs: EncodedOutputs = audioOnly
+                ? { file: videoOutput }
+                : { file: videoOutput, images: thumbnailOutput };
 
             const webhookUrl = new URL("/livekit/egress/webhook", this.recordingWebhookBaseUrl);
             webhookUrl.searchParams.set("space", roomName);
             webhookUrl.searchParams.set("recordingSessionId", recordingSessionId);
 
             const result = await this.egressClient.startRoomCompositeEgress(livekitRoomName, outputs, {
-                layout,
+                ...(audioOnly ? { audioOnly: true } : { layout }),
                 webhooks: [new WebhookConfig({ url: webhookUrl.toString(), signingKey: this.livekitApiKey })],
             });
 

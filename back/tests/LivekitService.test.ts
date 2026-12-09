@@ -185,6 +185,18 @@ describe("LiveKitService", () => {
         expect(getTrackedRecordings(service).has("egress-1")).toBe(true);
     });
 
+    it("requests audio only and never includes image output when audio-only mode is enabled", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
+        const start = vi.fn().mockResolvedValue({ egressId: "e1", roomName: "room" });
+        const service = createService(vi.fn(), start);
+        await service.startRecording("room", SpaceUser.fromPartial({ spaceUserId: "u1", uuid: "u1" }), "folder", "session");
+        const [, outputs, options] = start.mock.calls[0];
+        expect(outputs.file).toBeDefined();
+        expect(outputs.images).toBeUndefined();
+        expect(options.audioOnly).toBe(true);
+        expect(options.layout).toBeUndefined();
+    });
+
     it("normalizes signed LiveKit egress webhooks into recording webhook requests", async () => {
         const receive = vi.fn().mockResolvedValue({
             event: "egress_ended",
