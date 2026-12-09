@@ -1,0 +1,66 @@
+import type { AudioLifecycleDriver, AudioParticipant } from "./AutomaticAudioLifecycle";
+import { AutomaticAudioJournal } from "./AutomaticAudioJournal";
+
+/**
+ * Coordinates recording with a durable quarantine journal. The journal is not
+ * an attestation that the recorded interval has complete membership; its
+ * records must never themselves grant access to media.
+ */
+export class JournaledAudioDriver implements AudioLifecycleDriver {
+    private current: AutomaticAudioJournal | undefined;
+    private failed = false;
+
+    constructor(
+        private readonly driver: AudioLifecycleDriver,
+        private readonly createJournal: () => AutomaticAudioJournal,
+        private readonly getEgressId: () => string | undefined,
+    ) {}
+
+    async start(participants: readonly AudioParticipant[]): Promise<void> {
+        if (this.failed || this.current) throw new Error("audio_journal_unresolved");
+        const journal = this.createJournal();
+        // No Egress request is allowed until the durable intent is acknowledged.
+        try {
+            await journal.intent(participants);
+        } catch (error) {
+            // Even a timeout can have committed an intent remotely.
+            this.failed = true;
+            throw error;
+        }
+        this.current = journal;
+        try {
+            await this.driver.start(participants);
+        } catch (error) {
+            // A failed start may still have created an Egress remotely. It is
+            // unsafe to retry or mark closed without authoritative recovery.
+            this.failed = true;
+            try { await journal.dirty(); } catch { /* leave intent for reconciliation */ }
+            throw error;
+        }
+    }
+
+    async stop(options: { quarantine: true }): Promise<void> {
+        const journal = this.current;
+        const egressId = this.getEgressId();
+        if (!journal || !egressId || this.failed) throw new Error("audio_journal_unresolved");
+        let journalFailed = false;
+        try {
+            // The membership change was asynchronous: the interval must stay
+            // dirty even when Egress later reports a clean stop.
+            await journal.dirty();
+        } catch {
+            journalFailed = true;
+        }
+        try {
+            // Stop even if journaling failed; never leave recording running just
+            // because the audit service is unavailable.
+            await this.driver.stop(options);
+            if (journalFailed) throw new Error("audio_journal_unresolved");
+            await journal.closed(egressId);
+            this.current = undefined;
+        } catch (error) {
+            this.failed = true;
+            throw error;
+        }
+    }
+}

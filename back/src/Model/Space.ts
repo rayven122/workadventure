@@ -30,6 +30,8 @@ import type { ManagedRecordingState } from "./RecordingManager";
 import { metadataProcessor } from "./MetadataProcessorInit";
 import { AutomaticAudioDriver } from "./AutomaticAudioDriver";
 import { AutomaticAudioLifecycle } from "./AutomaticAudioLifecycle";
+import { AutomaticAudioJournal } from "./AutomaticAudioJournal";
+import { JournaledAudioDriver } from "./JournaledAudioDriver";
 import { LiveKitService } from "./Services/LivekitService";
 import { LIVEKIT_API_KEY, LIVEKIT_API_SECRET, LIVEKIT_HOST, PLAY_URL } from "../Enum/EnvironmentVariable";
 
@@ -67,8 +69,13 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         //equivalent of watchers in the pusher
         this.usersToNotify = new Map<SpacesWatcher, Map<SpaceUser["spaceUserId"], SpaceUser>>();
         this.metadata = new Map<string, unknown>();
+        const journalUrl = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_URL;
+        const journalKey = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_KEY;
+        const journalClientId = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_CF_CLIENT_ID;
+        const journalClientSecret = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_CF_CLIENT_SECRET;
         const enabled = process.env.RAYVEN_AUTO_AUDIO_ENABLED === "true" &&
             process.env.RAYVEN_AUTO_AUDIO_ONLY === "true" && isVerifiedBubble &&
+            Boolean(journalUrl && journalKey && journalClientId && journalClientSecret) &&
             Boolean(LIVEKIT_HOST && LIVEKIT_API_KEY && LIVEKIT_API_SECRET && PLAY_URL);
         this.communicationManager = new CommunicationManager(this, enabled ? {
             automaticAudioFactory: (recordings) => {
@@ -81,10 +88,16 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                 };
                 return {
                     authenticatedSubject,
-                    lifecycle: new AutomaticAudioLifecycle(new AutomaticAudioDriver(
-                        recordings,
-                        (id, subject) => authenticatedSubject(id) === subject ? this.getUser(id) : undefined,
-                        (egressId) => livekit.confirmRecordingStopped(egressId, this.getSpaceName()),
+                    lifecycle: new AutomaticAudioLifecycle(new JournaledAudioDriver(
+                        new AutomaticAudioDriver(
+                            recordings,
+                            (id, subject) => authenticatedSubject(id) === subject ? this.getUser(id) : undefined,
+                            (egressId) => livekit.confirmRecordingStopped(egressId, this.getSpaceName()),
+                        ),
+                        () => new AutomaticAudioJournal(journalUrl ?? "", journalKey ?? "", this.name, fetch, undefined, {
+                            clientId: journalClientId ?? "", clientSecret: journalClientSecret ?? "",
+                        }),
+                        () => recordings.getRecordingEgressId?.(),
                     )),
                 };
             },
