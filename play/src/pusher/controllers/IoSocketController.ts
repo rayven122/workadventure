@@ -892,6 +892,20 @@ export class IoSocketController {
                                             }
                                             break;
                                         }
+                                        case "approveRecordingConsentQuery": {
+                                            const localSpaceName = message.message.queryMessage.query.approveRecordingConsentQuery.spaceName;
+                                            const worldSpaceName = `${userData.world}.${localSpaceName}`;
+                                            await socketManager.handleApproveRecordingConsent(socket, worldSpaceName, {
+                                                signal: abortController.signal,
+                                            });
+                                            answerMessage.answer = {
+                                                $case: "approveRecordingConsentAnswer",
+                                                approveRecordingConsentAnswer: {},
+                                            };
+                                            this.sendAnswerMessage(socket, answerMessage);
+                                            userData.queryAbortControllers.delete(message.message.queryMessage.id);
+                                            break;
+                                        }
                                         case "startRecordingQuery": {
                                             const localSpaceName =
                                                 message.message.queryMessage.query.startRecordingQuery.spaceName;

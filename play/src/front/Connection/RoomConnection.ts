@@ -1842,6 +1842,14 @@ export class RoomConnection implements RoomConnection {
         return answer.deleteRecordingAnswer;
     }
 
+    public async approveRecordingConsent(spaceName: string): Promise<void> {
+        const answer = await this.query({
+            $case: "approveRecordingConsentQuery",
+            approveRecordingConsentQuery: { spaceName },
+        }, { timeout: recordingQueryTimeoutMs });
+        if (answer.$case !== "approveRecordingConsentAnswer") throw new Error("Unexpected answer");
+    }
+
     public async startRecording(spaceName: string): Promise<StartRecordingAnswer> {
         const answer = await this.query(
             {

@@ -1455,6 +1455,26 @@ export class SocketManager implements ZoneEventListener {
         };
     }
 
+    async handleApproveRecordingConsent(
+        client: PusherWebSocket,
+        spaceName: string,
+        options: { signal: AbortSignal },
+    ): Promise<void> {
+        await this.checkClientIsPartOfSpace(client, spaceName);
+        const socketData = client.getUserData();
+        const space = this.spaces.get(spaceName);
+        if (!space || !socketData.isLogged || !socketData.spaceUserId || !socketData.userUuid) {
+            throw new Error("Participant not in space");
+        }
+        const answer = await space.query.send(
+            { $case: "approveSpaceRecordingConsentQuery", approveSpaceRecordingConsentQuery: {
+                spaceName, spaceUserId: socketData.spaceUserId, userUuid: socketData.userUuid,
+            } },
+            { signal: options.signal, timeout: SocketManager.RECORDING_QUERY_TIMEOUT_MS },
+        );
+        if (answer.$case !== "approveSpaceRecordingConsentAnswer") throw new Error("Unexpected answer");
+    }
+
     async handleStartRecording(
         client: PusherWebSocket,
         spaceName: string,

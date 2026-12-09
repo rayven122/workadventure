@@ -621,6 +621,13 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                         },
                     };
                 }
+                case "approveSpaceRecordingConsentQuery": {
+                    const { spaceUserId, userUuid } = spaceQueryMessage.query.approveSpaceRecordingConsentQuery;
+                    const user = this.getUser(spaceUserId);
+                    if (!user || !userUuid || user.uuid !== userUuid) throw new Error("Participant not in space");
+                    this.communicationManager.approveRecordingFor(user);
+                    return { answer: { $case: "approveSpaceRecordingConsentAnswer", approveSpaceRecordingConsentAnswer: {} } };
+                }
                 case "startSpaceRecordingQuery": {
                     const { spaceUserId } = spaceQueryMessage.query.startSpaceRecordingQuery;
                     const user = this.getUser(spaceUserId);

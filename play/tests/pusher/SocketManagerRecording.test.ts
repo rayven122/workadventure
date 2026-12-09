@@ -44,6 +44,32 @@ describe("SocketManager recording queries", () => {
         expect(querySend).not.toHaveBeenCalled();
     });
 
+    it("forwards consent with the verified socket identity, and rejects anonymous users", async () => {
+        const manager = new SocketManager();
+        const querySend = vi.fn().mockResolvedValue({
+            $case: "approveSpaceRecordingConsentAnswer",
+            approveSpaceRecordingConsentAnswer: {},
+        });
+        const space = mock<SpaceInterface>({
+            name: "world.space-name",
+            query: mock<Query>({ send: querySend }),
+        });
+        (manager as unknown as { spaces: Map<string, SpaceInterface> }).spaces.set("world.space-name", space);
+        const signal = new AbortController().signal;
+        const client = createClient({ isLogged: true, userUuid: "authenticated-user" });
+        await manager.handleApproveRecordingConsent(client, "world.space-name", { signal });
+        expect(querySend).toHaveBeenCalledWith({
+            $case: "approveSpaceRecordingConsentQuery",
+            approveSpaceRecordingConsentQuery: {
+                spaceName: "world.space-name", spaceUserId: "space-user-1", userUuid: "authenticated-user",
+            },
+        }, { signal, timeout: 60_000 });
+        await expect(manager.handleApproveRecordingConsent(
+            createClient({ isLogged: false, userUuid: "anonymous" }), "world.space-name", { signal }
+        )).rejects.toThrow("Participant not in space");
+        expect(querySend).toHaveBeenCalledTimes(1);
+    });
+
     it("forwards start and stop recording queries with the socket space user id and recording timeout", async () => {
         const manager = new SocketManager();
         const client = createClient();

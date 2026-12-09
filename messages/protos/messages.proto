@@ -541,6 +541,7 @@ message QueryMessage {
     GetSignedUrlQuery getSignedUrlQuery = 19;
     StartRecordingQuery startRecordingQuery = 21;
     StopRecordingQuery stopRecordingQuery = 22;
+    ApproveRecordingConsentQuery approveRecordingConsentQuery = 23;
   }
 }
 
@@ -634,6 +635,10 @@ message StopRecordingQuery {
   string spaceName = 1;
 }
 
+message ApproveRecordingConsentQuery {
+  string spaceName = 1;
+}
+
 message AnswerMessage {
   int32 id = 1;
   oneof answer {
@@ -659,6 +664,7 @@ message AnswerMessage {
     GetSignedUrlAnswer getSignedUrlAnswer = 21;
     StartRecordingAnswer startRecordingAnswer = 22;
     StopRecordingAnswer stopRecordingAnswer = 23;
+    ApproveRecordingConsentAnswer approveRecordingConsentAnswer = 24;
   }
 }
 
@@ -711,6 +717,9 @@ message StartRecordingAnswer {
 }
 
 message StopRecordingAnswer {
+}
+
+message ApproveRecordingConsentAnswer {
 }
 
 message SearchMemberAnswer {
@@ -817,6 +826,7 @@ message SpaceQueryMessage {
     RemoveSpaceUserQuery removeSpaceUserQuery = 6;
     StartSpaceRecordingQuery startSpaceRecordingQuery = 7;
     StopSpaceRecordingQuery stopSpaceRecordingQuery = 8;
+    ApproveSpaceRecordingConsentQuery approveSpaceRecordingConsentQuery = 9;
   }
 }
 
@@ -841,6 +851,12 @@ message StopSpaceRecordingQuery {
   string spaceUserId = 2;
 }
 
+message ApproveSpaceRecordingConsentQuery {
+  string spaceName = 1;
+  string spaceUserId = 2;
+  string userUuid = 3;
+}
+
 /*********** PUSHER TO BACK ANSWER MESSAGES *************/
 
 message SpaceAnswerMessage {
@@ -854,6 +870,7 @@ message SpaceAnswerMessage {
     LeaveSpaceAnswer leaveSpaceAnswer = 7;
     StartSpaceRecordingAnswer startSpaceRecordingAnswer = 8;
     StopSpaceRecordingAnswer stopSpaceRecordingAnswer = 9;
+    ApproveSpaceRecordingConsentAnswer approveSpaceRecordingConsentAnswer = 10;
   }
 }
 
@@ -871,6 +888,9 @@ message StartSpaceRecordingAnswer {
 }
 
 message StopSpaceRecordingAnswer {
+}
+
+message ApproveSpaceRecordingConsentAnswer {
 }
 
 enum RecordingWebhookPhase {

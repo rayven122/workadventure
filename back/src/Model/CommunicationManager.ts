@@ -139,6 +139,10 @@ export class CommunicationManager implements ICommunicationManager {
         return this._recordingManager.getRecordingState();
     }
 
+    public approveRecordingFor(user: SpaceUser): void {
+        this._recordingManager.approveRecordingFor(user);
+    }
+
     public async handleUserAdded(user: SpaceUser): Promise<void> {
         this._recordingManager.handleAddUser(user);
         this.userRegistry.addUser(user);
