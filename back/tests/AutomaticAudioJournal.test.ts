@@ -17,25 +17,26 @@ describe("automatic audio journal", () => {
                 audience: "rayven-meetings-workadventure", currentDate: new Date(now * 1000),
             });
             events.push(payload);
-            return Response.json({ recordingId: payload.recordingId, sequence: payload.sequence, status: ["intent", "room", "started"].includes(String(payload.kind)) ? "recording" : payload.kind === "closed" ? "dirty" : payload.kind });
+            return Response.json({ recordingId: payload.recordingId, sequence: payload.sequence, status: ["intent", "room", "started", "heartbeat"].includes(String(payload.kind)) ? "recording" : payload.kind === "closed" ? "dirty" : payload.kind });
         });
         const journal = new AutomaticAudioJournal("https://mtg.example/", key, "sensitive room", request, () => now);
         await journal.intent(members);
         const room = "rayven-recording-12345678-1234-4123-8123-123456789abc";
         await journal.room(room);
         await journal.started(room, "EG_123");
+        await journal.heartbeat();
         await journal.dirty();
         await journal.closed("EG_123", { sha256: "a".repeat(64), key: audioTargetKey(journal.recordingId), bytes: 5 });
-        expect(events.map((event) => event.sequence)).toEqual([0, 1, 2, 3, 4]);
-        expect(events.map((event) => event.kind)).toEqual(["intent", "room", "started", "dirty", "closed"]);
-        expect(events.map((event) => event.version)).toEqual([2, 2, 2, 2, 2]);
+        expect(events.map((event) => event.sequence)).toEqual([0, 1, 2, 3, 4, 5]);
+        expect(events.map((event) => event.kind)).toEqual(["intent", "room", "started", "heartbeat", "dirty", "closed"]);
+        expect(events.map((event) => event.version)).toEqual([2, 2, 2, 2, 2, 2]);
         expect(events[0].participants).toEqual([{ subject: "user:one", email: "one@example.test" }, { subject: "user:two", email: "two@example.test" }]);
         expect(events[0].spaceId).toMatch(/^[a-f0-9]{64}$/);
         expect(JSON.stringify(events)).not.toContain("sensitive room");
         expect(events[2].egressId).toBe("EG_123");
         expect(events[1].roomHash).toMatch(/^[a-f0-9]{64}$/);
-        expect(events[4].audioKey).toBe(audioTargetKey(journal.recordingId));
-        expect(events[4].sha256).toBe("a".repeat(64));
+        expect(events[5].audioKey).toBe(audioTargetKey(journal.recordingId));
+        expect(events[5].sha256).toBe("a".repeat(64));
     });
 
     it("fails closed on ambiguous acknowledgement and prevents later transitions", async () => {

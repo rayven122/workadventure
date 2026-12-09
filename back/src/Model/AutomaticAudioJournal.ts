@@ -3,7 +3,7 @@ import { SignJWT } from "jose";
 import type { AudioParticipant } from "./AutomaticAudioLifecycle";
 import { audioTargetKey } from "./AutomaticAudioArtifact";
 
-type JournalKind = "intent" | "room" | "started" | "dirty" | "closed";
+type JournalKind = "intent" | "room" | "started" | "heartbeat" | "dirty" | "closed";
 type JournalState = "new" | "recording" | "dirty" | "closed" | "failed";
 
 /**
@@ -81,6 +81,13 @@ export class AutomaticAudioJournal {
         });
     }
 
+    heartbeat(): Promise<void> {
+        return this.enqueue(async () => {
+            if (this.state !== "recording" || !this.roomHash || !this.egressId) throw new Error("audio_journal_state_invalid");
+            await this.post("heartbeat", { roomHash: this.roomHash, egressId: this.egressId });
+        });
+    }
+
     closed(egressId: string, output: { sha256: string; key: string; bytes: number }): Promise<void> {
         return this.enqueue(async () => {
             if (this.state !== "recording" && this.state !== "dirty") throw new Error("audio_journal_state_invalid");
@@ -121,7 +128,7 @@ export class AutomaticAudioJournal {
         });
         if (!response.ok) throw new Error("audio_journal_request_failed");
         const ack: unknown = await response.json();
-        const expected = kind === "intent" || kind === "room" || kind === "started" ? "recording" : kind === "closed" && this.state === "dirty" ? "dirty" : kind;
+        const expected = kind === "intent" || kind === "room" || kind === "started" || kind === "heartbeat" ? "recording" : kind === "closed" && this.state === "dirty" ? "dirty" : kind;
         if (!ack || typeof ack !== "object" || !("recordingId" in ack) || !("sequence" in ack) || !("status" in ack) ||
             ack.recordingId !== this.recordingId || ack.sequence !== sequence || ack.status !== expected) {
             throw new Error("audio_journal_ack_invalid");

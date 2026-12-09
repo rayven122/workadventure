@@ -9,6 +9,9 @@ import { AutomaticAudioJournal } from "./AutomaticAudioJournal";
 export class JournaledAudioDriver implements AudioLifecycleDriver {
     private current: AutomaticAudioJournal | undefined;
     private failed = false;
+    private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+    private heartbeatPending = false;
+    private stopPromise: Promise<void> | undefined;
 
     constructor(
         private readonly driver: AudioLifecycleDriver,
@@ -54,9 +57,29 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             try { await this.stop({ quarantine: true }); } finally { this.failed = true; }
             throw new Error("audio_membership_changed_during_start");
         }
+        // A recovery process may stop an Egress after the durable lease expires.
+        // If we lose the lease, stop immediately and never restart locally.
+        this.heartbeatTimer = setInterval(() => {
+            if (this.heartbeatPending) return;
+            this.heartbeatPending = true;
+            void journal.heartbeat().catch(async () => {
+                try { await this.stop({ quarantine: true }); } catch { /* reconciliation is required */ }
+                this.failed = true;
+            }).finally(() => { this.heartbeatPending = false; });
+        }, 30_000);
+        this.heartbeatTimer.unref();
     }
 
     async stop(options: { quarantine: true }): Promise<void> {
+        if (this.stopPromise) return this.stopPromise;
+        if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+        this.heartbeatTimer = undefined;
+        const operation = this.stopOnce(options);
+        this.stopPromise = operation;
+        try { await operation; } finally { if (this.stopPromise === operation) this.stopPromise = undefined; }
+    }
+
+    private async stopOnce(options: { quarantine: true }): Promise<void> {
         const journal = this.current;
         const egressId = this.getEgressId();
         if (!journal || !egressId || this.failed) throw new Error("audio_journal_unresolved");
