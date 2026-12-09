@@ -26,7 +26,7 @@ export class AutomaticAudioDriver implements AudioLifecycleDriver {
         if (users.length < 2 || users.some((user) => !user)) throw new Error("audio_membership_unverified");
         const owner = users[0];
         if (!owner) throw new Error("audio_membership_unverified");
-        await this.recordings.startRecording(owner);
+        await this.recordings.startRecording(owner, true);
         const egressId = this.recordings.getRecordingEgressId?.();
         if (!egressId) throw new Error("audio_egress_identity_unavailable");
         this.egressId = egressId;

@@ -197,6 +197,7 @@ export class LiveKitService {
         folderName: string,
         recordingSessionId: string,
         layout = "grid",
+        audioOnly = false,
     ): Promise<RecordingStartInfo> {
         try {
             const livekitRoomName = getLivekitRoomName(roomName);
@@ -205,7 +206,7 @@ export class LiveKitService {
                 throw new Error("Livekit recording webhook base URL is not set");
             }
 
-            const audioOnly = process.env.RAYVEN_AUTO_AUDIO_ONLY === "true";
+            if (audioOnly && process.env.RAYVEN_AUTO_AUDIO_ONLY !== "true") throw new Error("audio_only_not_enabled");
             // Automatic audio is quarantined in a dedicated bucket, inaccessible
             // through the existing user's manual-recording list and CDN.
             const endpoint = audioOnly ? process.env.RAYVEN_AUTO_AUDIO_S3_ENDPOINT : LIVEKIT_RECORDING_S3_ENDPOINT;

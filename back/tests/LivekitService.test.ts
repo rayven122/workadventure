@@ -194,7 +194,7 @@ describe("LiveKitService", () => {
         vi.stubEnv("RAYVEN_AUTO_AUDIO_S3_BUCKET", "isolated-bucket");
         const start = vi.fn().mockResolvedValue({ egressId: "e1", roomName: "room" });
         const service = createService(vi.fn(), start);
-        await service.startRecording("room", SpaceUser.fromPartial({ spaceUserId: "u1", uuid: "u1" }), "folder", "session");
+        await service.startRecording("room", SpaceUser.fromPartial({ spaceUserId: "u1", uuid: "u1" }), "folder", "session", undefined, true);
         const [, outputs, options] = start.mock.calls[0];
         expect(outputs.file).toBeDefined();
         expect(outputs.images).toBeUndefined();
@@ -207,8 +207,19 @@ describe("LiveKitService", () => {
         vi.stubEnv("RAYVEN_AUTO_AUDIO_S3_BUCKET", "");
         const start = vi.fn();
         const service = createService(vi.fn(), start);
-        await expect(service.startRecording("room", SpaceUser.fromPartial({ spaceUserId: "u", uuid: "u" }), "folder", "session")).rejects.toThrow("Failed to start recording");
+        await expect(service.startRecording("room", SpaceUser.fromPartial({ spaceUserId: "u", uuid: "u" }), "folder", "session", undefined, true)).rejects.toThrow("Failed to start recording");
         expect(start).not.toHaveBeenCalled();
+    });
+
+    it("keeps manual video recording unchanged when automatic audio is enabled", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
+        const start = vi.fn().mockResolvedValue({ egressId: "e1", roomName: "room" });
+        const service = createService(vi.fn(), start);
+        await service.startRecording("room", SpaceUser.fromPartial({ spaceUserId: "u", uuid: "u" }), "folder", "manual");
+        const [, outputs, options] = start.mock.calls[0];
+        expect(outputs.images).toBeDefined();
+        expect(options.layout).toBe("grid");
+        expect(options.audioOnly).toBeUndefined();
     });
 
     it("normalizes signed LiveKit egress webhooks into recording webhook requests", async () => {
