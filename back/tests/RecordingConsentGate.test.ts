@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { RecordingConsentGate } from "../src/Model/RecordingConsentGate";
+import { recordingAvailable } from "../src/Model/RecordingAvailability";
 
 describe("RecordingConsentGate", () => {
+    it("disables native recording while RAYVEN requires consent enforcement", () => {
+        expect(recordingAvailable("true")).toBe(false);
+        expect(recordingAvailable(undefined)).toBe(true);
+    });
     it("starts only after every current participant agrees", () => {
         const gate = new RecordingConsentGate();
         gate.beforeJoin("a");

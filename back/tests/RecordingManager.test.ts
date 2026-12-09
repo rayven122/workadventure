@@ -105,6 +105,20 @@ function getRecordingSessionId(
 }
 
 describe("RecordingManager", () => {
+    it("blocks native recording before calling Egress while consent integration is required", async () => {
+        const { state, mocks } = createRecordableState();
+        const { space, orchestrator, userRegistry, lifecycleManager } = createDependencies(state);
+        const manager = new RecordingManager(space, orchestrator, userRegistry, lifecycleManager);
+        vi.stubEnv("RAYVEN_RECORDING_CONSENT_REQUIRED", "true");
+        try {
+            await expect(manager.startRecording(createUser("user-1"))).rejects.toThrow("participant consent");
+            expect(mocks.handleStartRecording).not.toHaveBeenCalled();
+            expect(orchestrator.executeImmediateTransition).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it("stays in starting until the start webhook confirms the egress", async () => {
         const { state, mocks } = createRecordableState();
         const { space, publishMetadata, orchestrator, userRegistry, lifecycleManager } = createDependencies(state);
