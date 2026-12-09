@@ -1,6 +1,6 @@
 import type { SpaceUser } from "@workadventure/messages";
 import type { ICommunicationSpace } from "./Interfaces/ICommunicationSpace";
-import type { AudioLifecycleDriver, AudioParticipant } from "./AutomaticAudioLifecycle";
+import type { AudioLifecycleDriver, AudioParticipant, AudioRecordingJournal } from "./AutomaticAudioLifecycle";
 import { RecordingRoomAccess } from "./RecordingRoomAccess";
 import { getLivekitRoomName, type LiveKitService } from "./Services/LivekitService";
 import type { FinalAudioArtifact } from "./AutomaticAudioArtifact";
@@ -22,10 +22,11 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         private readonly transfer?: (recordingId: string, artifact: FinalAudioArtifact) => Promise<{ sha256: string; key: string }>,
     ) {}
 
-    async start(participants: readonly AudioParticipant[], recordingId?: string): Promise<void> {
+    async start(participants: readonly AudioParticipant[], recordingId?: string, journal?: AudioRecordingJournal): Promise<void> {
         if (this.started || this.access) throw new Error("audio_room_unresolved");
         if (process.env.RAYVEN_AUTO_AUDIO_ONLY !== "true") throw new Error("audio_only_required");
         if (!recordingId || !/^[0-9a-f-]{36}$/.test(recordingId)) throw new Error("audio_recording_identity_invalid");
+        if (!journal) throw new Error("audio_journal_unavailable");
         this.recordingId = recordingId;
         this.finalArtifact = undefined;
         this.transferred = undefined;
@@ -37,6 +38,9 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         const room = access.getRoomName();
         let requested = false;
         try {
+            // Persist the random room identity before any remote operation so an
+            // external recovery worker can reconcile a crash after Egress starts.
+            await journal.room(room);
             await this.livekit.createRoom(room);
             for (let i = 0; i < verified.length; i++) {
                 const user = verified[i];
@@ -64,6 +68,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
             if (!result.egressId) throw new Error("audio_egress_identity_unavailable");
             this.egressId = result.egressId;
             if (result.roomName !== getLivekitRoomName(room)) throw new Error("audio_egress_room_mismatch");
+            await journal.started(room, result.egressId);
             this.started = true;
         } catch (error) {
             access.close();

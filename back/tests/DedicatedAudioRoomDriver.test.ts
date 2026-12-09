@@ -22,17 +22,20 @@ function setup() {
     const space = { getSpaceName: () => "bubble", dispatchPrivateEvent: vi.fn() };
     const resolve = vi.fn((id: string, subject: string) => members.some((member) => member.spaceUserId === id && member.subject === subject)
         ? SpaceUser.fromPartial({ spaceUserId: id, uuid: id }) : undefined);
+    const journal = { room: vi.fn().mockResolvedValue(undefined), started: vi.fn().mockResolvedValue(undefined) };
     const transfer = vi.fn().mockResolvedValue({ sha256: "a".repeat(64), key: "audio/private.m4a" });
     const driver = new DedicatedAudioRoomDriver(space as unknown as ICommunicationSpace, livekit as unknown as LiveKitService, resolve, async () => undefined, transfer);
-    return { driver, livekit, space, resolve, transfer };
+    return { driver, livekit, space, resolve, transfer, journal };
 }
 describe("dedicated audio room", () => {
     afterEach(() => vi.unstubAllEnvs());
     it("invites verified members, verifies the room, uses the journal ID, and stops before deleting", async () => {
         vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
         const f = setup();
-        await f.driver.start(members, recordingId);
+        await f.driver.start(members, recordingId, f.journal);
         expect(f.space.dispatchPrivateEvent).toHaveBeenCalledTimes(2);
+        expect(f.journal.room.mock.invocationCallOrder[0]).toBeLessThan(f.livekit.createRoom.mock.invocationCallOrder[0]);
+        expect(f.journal.started).toHaveBeenCalledOnce();
         expect(f.livekit.confirmRecordingRoomParticipants).toHaveBeenCalledOnce();
         expect(f.livekit.startRecording.mock.calls[0][3]).toBe(recordingId);
         await f.driver.stop({ quarantine: true });
@@ -47,7 +50,7 @@ describe("dedicated audio room", () => {
         vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
         const f = setup();
         f.livekit.confirmRecordingRoomParticipants.mockRejectedValue(new Error("different"));
-        await expect(f.driver.start(members, recordingId)).rejects.toThrow("audio_room_membership_unverified");
+        await expect(f.driver.start(members, recordingId, f.journal)).rejects.toThrow("audio_room_membership_unverified");
         expect(f.livekit.startRecording).not.toHaveBeenCalled();
         expect(f.livekit.deleteRecordingRoomAndConfirm).toHaveBeenCalledOnce();
     });
@@ -55,24 +58,40 @@ describe("dedicated audio room", () => {
         vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
         const f = setup();
         f.livekit.startRecording.mockRejectedValue(new Error("timeout"));
-        await expect(f.driver.start(members, recordingId)).rejects.toThrow("timeout");
+        await expect(f.driver.start(members, recordingId, f.journal)).rejects.toThrow("timeout");
         expect(f.livekit.deleteRecordingRoomAndConfirm).not.toHaveBeenCalled();
-        await expect(f.driver.start(members, recordingId)).rejects.toThrow("audio_room_unresolved");
+        await expect(f.driver.start(members, recordingId, f.journal)).rejects.toThrow("audio_room_unresolved");
     });
     it("keeps a mismatched Egress quarantined and does not reuse the room", async () => {
         vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
         const f = setup();
         f.livekit.startRecording.mockResolvedValue({ egressId: "egress-1", roomName: "other" });
-        await expect(f.driver.start(members, recordingId)).rejects.toThrow("audio_egress_room_mismatch");
+        await expect(f.driver.start(members, recordingId, f.journal)).rejects.toThrow("audio_egress_room_mismatch");
         expect(f.driver.getEgressId()).toBe("egress-1");
         expect(f.livekit.stopRecording).toHaveBeenCalledWith("egress-1");
         expect(f.livekit.deleteRecordingRoomAndConfirm).not.toHaveBeenCalled();
+    });
+    it("stops a known Egress and quarantines the room if started acknowledgement fails", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
+        const f = setup();
+        f.journal.started.mockRejectedValue(new Error("ack_timeout"));
+        await expect(f.driver.start(members, recordingId, f.journal)).rejects.toThrow("ack_timeout");
+        expect(f.livekit.stopRecording).toHaveBeenCalledWith("egress-1");
+        expect(f.livekit.deleteRecordingRoomAndConfirm).not.toHaveBeenCalled();
+    });
+    it("does not create a room or start Egress if the room journal is ambiguous", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
+        const f = setup();
+        f.journal.room.mockRejectedValue(new Error("ack_timeout"));
+        await expect(f.driver.start(members, recordingId, f.journal)).rejects.toThrow("ack_timeout");
+        expect(f.livekit.createRoom).not.toHaveBeenCalled();
+        expect(f.livekit.startRecording).not.toHaveBeenCalled();
     });
     it("does not delete the room without confirmed Egress termination", async () => {
         vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
         const f = setup();
         f.livekit.confirmRecordingStopped.mockResolvedValue(false);
-        await f.driver.start(members, recordingId);
+        await f.driver.start(members, recordingId, f.journal);
         await expect(f.driver.stop({ quarantine: true })).rejects.toThrow("audio_egress_stop_unconfirmed");
         expect(f.livekit.deleteRecordingRoomAndConfirm).not.toHaveBeenCalled();
     });

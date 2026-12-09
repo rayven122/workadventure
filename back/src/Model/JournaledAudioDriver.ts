@@ -37,7 +37,10 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             throw new Error("audio_membership_changed_before_start");
         }
         try {
-            await this.driver.start(participants, journal.recordingId);
+            await this.driver.start(participants, journal.recordingId, {
+                room: (name) => journal.room(name),
+                started: (name, id) => journal.started(name, id),
+            });
         } catch (error) {
             // A failed start may still have created an Egress remotely. It is
             // unsafe to retry or mark closed without authoritative recovery.

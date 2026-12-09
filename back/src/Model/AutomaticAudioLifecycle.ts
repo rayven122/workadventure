@@ -5,8 +5,9 @@
  * sufficient. This component alone does not establish snapshot authenticity.
  */
 export type AudioParticipant = { spaceUserId: string; subject: string; email?: string };
+export type AudioRecordingJournal = { room(roomName: string): Promise<void>; started(roomName: string, egressId: string): Promise<void> };
 export interface AudioLifecycleDriver {
-    start(participants: readonly AudioParticipant[], recordingId?: string): Promise<void>;
+    start(participants: readonly AudioParticipant[], recordingId?: string, journal?: AudioRecordingJournal): Promise<void>;
     /** Resolves only after Egress has stopped. Membership changes quarantine the
      * entire previous segment until exact access boundaries are verified. */
     stop(options: { quarantine: true }): Promise<void>;
