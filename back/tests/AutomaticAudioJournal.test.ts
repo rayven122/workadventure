@@ -1,0 +1,46 @@
+import { jwtVerify } from "jose";
+import { describe, expect, it, vi } from "vitest";
+import { AutomaticAudioJournal } from "../src/Model/AutomaticAudioJournal";
+
+const key = "test-only-key-which-is-more-than-32-bytes";
+const now = 1_800_000_000;
+const members = [{ spaceUserId: "one", subject: "user:one" }, { spaceUserId: "two", subject: "user:two" }];
+
+describe("automatic audio journal", () => {
+    it("sends signed, sequenced state changes without exposing the space name", async () => {
+        const events: Record<string, unknown>[] = [];
+        const request = vi.fn<typeof fetch>(async (url, init) => {
+            expect(String(url)).toBe("https://mtg.example/v2/workadventure/sessions/events");
+            const { payload } = await jwtVerify(String(init?.body), new TextEncoder().encode(key), {
+                algorithms: ["HS256"], issuer: "rayven-workadventure-recording",
+                audience: "rayven-meetings-workadventure", currentDate: new Date(now * 1000),
+            });
+            events.push(payload);
+            return Response.json({ recordingId: payload.recordingId, sequence: payload.sequence, status: payload.kind === "intent" ? "recording" : payload.kind === "closed" ? "dirty" : payload.kind });
+        });
+        const journal = new AutomaticAudioJournal("https://mtg.example/", key, "sensitive room", request, () => now);
+        await journal.intent(members);
+        await journal.dirty();
+        await journal.closed("EG_123");
+        expect(events.map((event) => event.sequence)).toEqual([0, 1, 2]);
+        expect(events.map((event) => event.kind)).toEqual(["intent", "dirty", "closed"]);
+        expect(events[0].spaceId).toMatch(/^[a-f0-9]{64}$/);
+        expect(JSON.stringify(events)).not.toContain("sensitive room");
+        expect(events[2].egressId).toBe("EG_123");
+    });
+
+    it("fails closed on ambiguous acknowledgement and prevents later transitions", async () => {
+        const request = vi.fn<typeof fetch>(async () => Response.json({ recordingId: "other", sequence: 0, status: "recording" }));
+        const journal = new AutomaticAudioJournal("https://mtg.example/", key, "room", request, () => now);
+        await expect(journal.intent(members)).rejects.toThrow("audio_journal_ack_invalid");
+        await expect(journal.dirty()).rejects.toThrow("audio_journal_unresolved");
+        expect(request).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not send duplicate or unauthenticated subjects", async () => {
+        const request = vi.fn<typeof fetch>();
+        const journal = new AutomaticAudioJournal("https://mtg.example/", key, "room", request, () => now);
+        await expect(journal.intent([members[0], members[0]])).rejects.toThrow("audio_journal_participants_invalid");
+        expect(request).not.toHaveBeenCalled();
+    });
+});

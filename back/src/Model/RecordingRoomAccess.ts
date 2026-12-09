@@ -5,8 +5,8 @@ type ApprovedParticipant = { spaceUserId: string; uuid: string };
 
 /**
  * Prototype for a disposable recording-only LiveKit room. The caller must
- * obtain this snapshot from authenticated, current, unanimous consent; this
- * class does not collect consent, move tracks or stop Egress.
+ * obtain this snapshot from authenticated, current participants; this class
+ * does not move tracks, record their histories, or stop Egress.
  */
 export class RecordingRoomAccess {
     private readonly roomName = `rayven-recording-${randomUUID()}`;
@@ -47,6 +47,30 @@ export class RecordingRoomAccess {
         // Consent might have been withdrawn while token generation was in flight.
         if (this.closed) throw new Error("Recording room admission denied");
         return token;
+    }
+
+    /**
+     * Checks one authenticated LiveKit snapshot immediately before starting.
+     * A snapshot alone cannot prove that no participant changed afterwards;
+     * the resulting recording remains quarantined until independently checked.
+     */
+    public async confirmInitialParticipants(
+        list: (roomName: string) => Promise<readonly { identity: string; metadata: string; active: boolean }[]>,
+    ): Promise<void> {
+        if (this.closed || this.issued.size !== this.approved.size) throw new Error("Recording room not ready");
+        const participants = await list(this.roomName);
+        if (this.closed || participants.length !== this.approved.size) throw new Error("Recording room participants differ");
+        const seen = new Set<string>();
+        for (const participant of participants) {
+            if (!participant.active || seen.has(participant.identity)) throw new Error("Recording room participants differ");
+            seen.add(participant.identity);
+            let metadata: unknown;
+            try { metadata = JSON.parse(participant.metadata); } catch { throw new Error("Recording room participants differ"); }
+            if (!metadata || typeof metadata !== "object" || !("userId" in metadata) || !("uuid" in metadata) ||
+                metadata.userId !== participant.identity || metadata.uuid !== this.approved.get(participant.identity)) {
+                throw new Error("Recording room participants differ");
+            }
+        }
     }
 
     /** Stops future issuance only. Issued tokens are not revoked. */

@@ -1,0 +1,105 @@
+import { createHash, randomUUID } from "node:crypto";
+import { SignJWT } from "jose";
+import type { AudioParticipant } from "./AutomaticAudioLifecycle";
+
+type JournalKind = "intent" | "dirty" | "closed";
+type JournalState = "new" | "recording" | "dirty" | "closed" | "failed";
+
+/**
+ * Durable remote audit for a single quarantined recording. An acknowledgement
+ * does not prove that membership is complete and never authorizes publishing.
+ * Any uncertain request permanently fails this instance; reconciliation must
+ * use the durable recording ID, never assume a timed-out request was rejected.
+ */
+export class AutomaticAudioJournal {
+    readonly recordingId = randomUUID();
+    private readonly spaceId: string;
+    private readonly endpoint: URL;
+    private state: JournalState = "new";
+    private sequence = 0;
+    private pending: Promise<void> = Promise.resolve();
+
+    constructor(
+        serviceOrigin: string,
+        private readonly signingKey: string,
+        spaceName: string,
+        private readonly request: typeof fetch = fetch,
+        private readonly now: () => number = () => Math.floor(Date.now() / 1000),
+        private readonly access?: { clientId: string; clientSecret: string },
+    ) {
+        const origin = new URL(serviceOrigin);
+        if (origin.protocol !== "https:" || origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash) {
+            throw new Error("audio_journal_origin_invalid");
+        }
+        if (Buffer.byteLength(signingKey, "utf8") < 32 || !spaceName) throw new Error("audio_journal_config_invalid");
+        this.endpoint = new URL("/v2/workadventure/sessions/events", origin);
+        this.spaceId = createHash("sha256").update(spaceName).digest("hex");
+    }
+
+    intent(participants: readonly AudioParticipant[]): Promise<void> {
+        return this.enqueue(async () => {
+            if (this.state !== "new") throw new Error("audio_journal_state_invalid");
+            const subjects = participants.map((participant) => participant.subject);
+            if (subjects.length < 1 || subjects.length > 50 || new Set(subjects).size !== subjects.length ||
+                subjects.some((subject) => !/^user:[A-Za-z0-9_.:@+-]{1,195}$/.test(subject))) {
+                throw new Error("audio_journal_participants_invalid");
+            }
+            await this.post("intent", { participants: subjects.map((subject) => ({ subject })) });
+            this.state = "recording";
+        });
+    }
+
+    dirty(): Promise<void> {
+        return this.enqueue(async () => {
+            if (this.state !== "recording") throw new Error("audio_journal_state_invalid");
+            await this.post("dirty", {});
+            this.state = "dirty";
+        });
+    }
+
+    closed(egressId: string): Promise<void> {
+        return this.enqueue(async () => {
+            if (this.state !== "recording" && this.state !== "dirty") throw new Error("audio_journal_state_invalid");
+            if (!/^[A-Za-z0-9_.:@+-]{1,200}$/.test(egressId)) throw new Error("audio_journal_egress_invalid");
+            await this.post("closed", { egressId });
+            this.state = "closed";
+        });
+    }
+
+    private enqueue(action: () => Promise<void>): Promise<void> {
+        const operation = this.pending.then(async () => {
+            if (this.state === "failed") throw new Error("audio_journal_unresolved");
+            try { await action(); } catch (error) { this.state = "failed"; throw error; }
+        });
+        this.pending = operation.catch(() => undefined);
+        return operation;
+    }
+
+    private async post(kind: JournalKind, extra: Record<string, unknown>): Promise<void> {
+        const at = this.now();
+        const sequence = this.sequence;
+        const token = await new SignJWT({ version: 1, kind, recordingId: this.recordingId, sequence, spaceId: this.spaceId, occurredAt: at, ...extra })
+            .setProtectedHeader({ alg: "HS256" })
+            .setIssuer("rayven-workadventure-recording")
+            .setAudience("rayven-meetings-workadventure")
+            .setJti(randomUUID())
+            .setIssuedAt(at)
+            .setExpirationTime(at + 60)
+            .sign(new TextEncoder().encode(this.signingKey));
+        const response = await this.request(this.endpoint, {
+            method: "POST", headers: {
+                "content-type": "text/plain",
+                ...(this.access ? { "CF-Access-Client-Id": this.access.clientId, "CF-Access-Client-Secret": this.access.clientSecret } : {}),
+            }, body: token,
+            redirect: "error", signal: AbortSignal.timeout(10_000),
+        });
+        if (!response.ok) throw new Error("audio_journal_request_failed");
+        const ack: unknown = await response.json();
+        const expected = kind === "intent" ? "recording" : kind === "closed" && this.state === "dirty" ? "dirty" : kind;
+        if (!ack || typeof ack !== "object" || !("recordingId" in ack) || !("sequence" in ack) || !("status" in ack) ||
+            ack.recordingId !== this.recordingId || ack.sequence !== sequence || ack.status !== expected) {
+            throw new Error("audio_journal_ack_invalid");
+        }
+        this.sequence++;
+    }
+}

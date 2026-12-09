@@ -12,6 +12,7 @@ import {
     EncodedFileType,
     ImageOutput,
     WebhookConfig,
+    ParticipantInfo_State,
 } from "livekit-server-sdk";
 import type { CreateOptions, EgressInfo, EncodedOutputs, WebhookEvent } from "livekit-server-sdk";
 import * as Sentry from "@sentry/node";
@@ -156,9 +157,21 @@ export class LiveKitService {
         return token.toJwt();
     }
 
-    /** Token issuance only; callers must independently verify unanimous current consent. */
+    /** Token issuance only; callers must independently verify current identities. */
     async generateRecordingRoomToken(access: RecordingRoomAccess, authenticatedUser: SpaceUser): Promise<string> {
         return access.issueToken(authenticatedUser, (roomName, user) => this.generateToken(roomName, user));
+    }
+
+    /** Point-in-time verification only; this is not complete membership history. */
+    async confirmRecordingRoomParticipants(access: RecordingRoomAccess): Promise<void> {
+        await access.confirmInitialParticipants(async (name) => {
+            const participants = await this.roomServiceClient.listParticipants(getLivekitRoomName(name));
+            return participants.map((participant) => ({
+                identity: participant.identity,
+                metadata: participant.metadata,
+                active: participant.state === ParticipantInfo_State.ACTIVE,
+            }));
+        });
     }
 
     async deleteRoom(roomName: string): Promise<void> {
