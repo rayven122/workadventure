@@ -60,6 +60,7 @@ describe("dedicated audio room", () => {
         f.livekit.startRecording.mockResolvedValue({ egressId: "egress-1", roomName: "other" });
         await expect(f.driver.start(members, recordingId)).rejects.toThrow("audio_egress_room_mismatch");
         expect(f.driver.getEgressId()).toBe("egress-1");
+        expect(f.livekit.stopRecording).toHaveBeenCalledWith("egress-1");
         expect(f.livekit.deleteRecordingRoomAndConfirm).not.toHaveBeenCalled();
     });
     it("does not delete the room without confirmed Egress termination", async () => {

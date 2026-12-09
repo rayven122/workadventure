@@ -59,6 +59,11 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
             this.started = true;
         } catch (error) {
             access.close();
+            if (this.egressId) {
+                // If Egress returned an identity but failed our checks, stop it
+                // even though the room and outcome still require reconciliation.
+                try { await this.livekit.stopRecording(this.egressId); } catch { /* remain quarantined */ }
+            }
             if (!requested) {
                 try { await this.livekit.deleteRecordingRoomAndConfirm(room); } catch { /* keep quarantined for reconciliation */ }
             }
