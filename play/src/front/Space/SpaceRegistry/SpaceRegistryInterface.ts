@@ -26,4 +26,5 @@ export interface SpaceRegistryInterface {
     readonly isLiveStreamingAudioStore: Readable<boolean>;
     readonly shouldPublishScreenShareStore: Readable<boolean>;
     spacesEligibleForRecording: Readable<SpaceInterface[]>;
+    allSpaces: Readable<SpaceInterface[]>;
 }

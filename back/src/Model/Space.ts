@@ -28,6 +28,7 @@ import type { ICommunicationManager } from "./Interfaces/ICommunicationManager";
 import type { ICommunicationSpace } from "./Interfaces/ICommunicationSpace";
 import type { ManagedRecordingState } from "./RecordingManager";
 import { metadataProcessor } from "./MetadataProcessorInit";
+import { RecordingConsentChallenge } from "./RecordingConsentChallenge";
 
 const debug = Debug("space");
 
@@ -37,6 +38,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     readonly name: string;
     private users: Map<SpacesWatcher, Map<string, SpaceUser>>;
     private metadata: Map<string, unknown>;
+    private readonly recordingConsent = new RecordingConsentChallenge();
     private communicationManager: ICommunicationManager;
     private usersToNotify: Map<SpacesWatcher, Map<string, SpaceUser>>;
     // Number of users publishing at least one stream (camera, screen or microphone)
@@ -66,6 +68,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     public addUser(sourceWatcher: SpacesWatcher, spaceUser: SpaceUser): void {
         try {
             const usersList = this.usersList(sourceWatcher);
+            this.invalidateRecordingConsent();
             usersList.set(spaceUser.spaceUserId, spaceUser);
             this._nbUsers++;
             if (this.isPublishing(spaceUser)) {
@@ -120,9 +123,11 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             }
 
             const oldFilter = this.filterOneUser(user);
+            const oldIdentity = JSON.stringify([user.spaceUserId, user.uuid, user.isLogged]);
 
             const updateValues = applyFieldMask(spaceUser, updateMask);
             deepmergeInto(user, updateValues);
+            if (oldIdentity !== JSON.stringify([user.spaceUserId, user.uuid, user.isLogged])) this.invalidateRecordingConsent();
 
             const newFilter = this.filterOneUser(user);
 
@@ -217,6 +222,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             }
 
             const usersToNotifyList = this.usersListToNotify(sourceWatcher);
+            this.invalidateRecordingConsent();
             usersToNotifyList.delete(spaceUserId);
 
             usersList.delete(spaceUserId);
@@ -622,10 +628,12 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                     };
                 }
                 case "approveSpaceRecordingConsentQuery": {
-                    const { spaceUserId, userUuid } = spaceQueryMessage.query.approveSpaceRecordingConsentQuery;
+                    const { spaceUserId, userUuid, challengeId } = spaceQueryMessage.query.approveSpaceRecordingConsentQuery;
                     const user = this.getUser(spaceUserId);
                     if (!user || !userUuid || user.uuid !== userUuid) throw new Error("Participant not in space");
-                    this.communicationManager.approveRecordingFor(user);
+                    const subjects = this.recordingConsentSubjects();
+                    this.recordingConsent.checkMembership(subjects);
+                    this.recordingConsent.approve(challengeId, JSON.stringify([spaceUserId, userUuid]), Date.now());
                     return { answer: { $case: "approveSpaceRecordingConsentAnswer", approveSpaceRecordingConsentAnswer: {} } };
                 }
                 case "startSpaceRecordingQuery": {
@@ -636,7 +644,13 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                         throw new Error(`Could not find user ${spaceUserId} in space ${this.name}`);
                     }
 
-                    await this.startRecording(user);
+                    if (process.env.RAYVEN_RECORDING_CONSENT_REQUIRED === "true") {
+                        if (!user.isLogged || !user.uuid) throw new Error("Authenticated participant required");
+                        const challenge = this.recordingConsent.begin(this.recordingConsentSubjects(), Date.now(), 120_000);
+                        this.publishMetadata({ recordingConsent: challenge });
+                    } else {
+                        await this.startRecording(user);
+                    }
                     return {
                         answer: {
                             $case: "startSpaceRecordingAnswer",
@@ -744,6 +758,20 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
     get nbPublishers(): number {
         return this._nbPublishers;
+    }
+
+    private invalidateRecordingConsent(): void {
+        this.recordingConsent.invalidate();
+        if (this.metadata.has("recordingConsent")) this.publishMetadata({ recordingConsent: null });
+    }
+
+    private recordingConsentSubjects(): string[] {
+        const users = this.getAllUsers();
+        if (users.some((user) => !user.isLogged || !user.uuid || !user.spaceUserId)) {
+            this.recordingConsent.invalidate();
+            throw new Error("All participants must be authenticated");
+        }
+        return users.map((user) => JSON.stringify([user.spaceUserId, user.uuid]));
     }
 
     public async startRecording(user: SpaceUser) {

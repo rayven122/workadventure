@@ -637,6 +637,7 @@ message StopRecordingQuery {
 
 message ApproveRecordingConsentQuery {
   string spaceName = 1;
+  string challengeId = 2;
 }
 
 message AnswerMessage {
@@ -855,6 +856,7 @@ message ApproveSpaceRecordingConsentQuery {
   string spaceName = 1;
   string spaceUserId = 2;
   string userUuid = 3;
+  string challengeId = 4;
 }
 
 /*********** PUSHER TO BACK ANSWER MESSAGES *************/

@@ -895,7 +895,7 @@ export class IoSocketController {
                                         case "approveRecordingConsentQuery": {
                                             const localSpaceName = message.message.queryMessage.query.approveRecordingConsentQuery.spaceName;
                                             const worldSpaceName = `${userData.world}.${localSpaceName}`;
-                                            await socketManager.handleApproveRecordingConsent(socket, worldSpaceName, {
+                                            await socketManager.handleApproveRecordingConsent(socket, worldSpaceName, message.message.queryMessage.query.approveRecordingConsentQuery.challengeId, {
                                                 signal: abortController.signal,
                                             });
                                             answerMessage.answer = {

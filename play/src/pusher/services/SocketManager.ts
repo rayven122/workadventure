@@ -1458,6 +1458,7 @@ export class SocketManager implements ZoneEventListener {
     async handleApproveRecordingConsent(
         client: PusherWebSocket,
         spaceName: string,
+        challengeId: string,
         options: { signal: AbortSignal },
     ): Promise<void> {
         await this.checkClientIsPartOfSpace(client, spaceName);
@@ -1468,7 +1469,7 @@ export class SocketManager implements ZoneEventListener {
         }
         const answer = await space.query.send(
             { $case: "approveSpaceRecordingConsentQuery", approveSpaceRecordingConsentQuery: {
-                spaceName, spaceUserId: socketData.spaceUserId, userUuid: socketData.userUuid,
+                spaceName, spaceUserId: socketData.spaceUserId, userUuid: socketData.userUuid, challengeId,
             } },
             { signal: options.signal, timeout: SocketManager.RECORDING_QUERY_TIMEOUT_MS },
         );
