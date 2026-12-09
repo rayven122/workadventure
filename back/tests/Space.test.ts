@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackToPusherSpaceMessage, FilterType, PrivateEvent, PublicEvent, SpaceUser } from "@workadventure/messages";
 import { mock } from "vitest-mock-extended";
 import { Space } from "../src/Model/Space";
@@ -6,6 +6,22 @@ import type { SpacesWatcher } from "../src/Model/SpacesWatcher";
 import type { EventProcessor } from "../src/Model/EventProcessor";
 
 describe("Space with filter", () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it("rejects admission and state sync before publishing while recording is active", () => {
+        vi.stubEnv("RAYVEN_RECORDING_CONSENT_REQUIRED", "true");
+        const space = new Space("test", FilterType.ALL_USERS, mock<EventProcessor>(), [], "world");
+        const watcher = mock<SpacesWatcher>({ write: vi.fn() });
+        const user = SpaceUser.fromPartial({ spaceUserId: "new", uuid: "new-uuid" });
+        (space as unknown as { communicationManager: unknown }).communicationManager = {
+            getRecordingState: () => ({ isRecording: true, status: "stopping", recorder: "existing" }),
+        };
+        expect(() => space.addUser(watcher, user)).toThrow("admission blocked");
+        expect(() => space.syncUsersFromPusher(watcher, [user])).toThrow("admission blocked");
+        expect(() => space.updateUser(watcher, user, [])).toThrow("admission blocked");
+        expect(space.getAllUsers()).toHaveLength(0);
+        expect(watcher.write).not.toHaveBeenCalled();
+    });
     describe("addWatcher", () => {
         it("should send all users to the new watcher", () => {
             const watcher = mock<SpacesWatcher>({

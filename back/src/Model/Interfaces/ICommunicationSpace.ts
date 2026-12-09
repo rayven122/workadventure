@@ -13,4 +13,4 @@ export type ICommunicationSpace = Pick<
     | "publishMetadata"
     | "stopRecordingByServer"
     | "getUser"
->;
+> & { getRecordingEgressId?: () => string | undefined };

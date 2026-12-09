@@ -64,6 +64,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public addUser(sourceWatcher: SpacesWatcher, spaceUser: SpaceUser): void {
+        this.assertAdmissionAllowed();
         try {
             const usersList = this.usersList(sourceWatcher);
             usersList.set(spaceUser.spaceUserId, spaceUser);
@@ -107,6 +108,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public updateUser(sourceWatcher: SpacesWatcher, spaceUser: SpaceUser, updateMask: string[]) {
+        // A change can turn a previously filtered user into a media publisher.
+        this.assertAdmissionAllowed();
         try {
             const usersList = this.usersList(sourceWatcher);
             const user = usersList.get(spaceUser.spaceUserId);
@@ -573,7 +576,16 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public syncUsersFromPusher(watcher: SpacesWatcher, users: SpaceUser[]) {
+        this.assertAdmissionAllowed();
         this.users.set(watcher, new Map<string, SpaceUser>(users.map((user) => [user.spaceUserId, user])));
+    }
+
+    private assertAdmissionAllowed(): void {
+        // The entry path is still synchronous; reject before publishing user state.
+        // No recording may be started until the full consent gate is connected.
+        if (process.env.RAYVEN_RECORDING_CONSENT_REQUIRED === "true" && this.getRecordingState().isRecording) {
+            throw new Error("Space admission blocked while recording is active");
+        }
     }
 
     public async handleQuery(
@@ -765,6 +777,9 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
     public getRecordingState(): ManagedRecordingState {
         return this.communicationManager.getRecordingState();
+    }
+    public getRecordingEgressId(): string | undefined {
+        return this.communicationManager.getRecordingEgressId?.();
     }
     public destroy() {
         this.communicationManager.destroy();

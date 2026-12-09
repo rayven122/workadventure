@@ -15,6 +15,8 @@ import {
 } from "livekit-server-sdk";
 import type { CreateOptions, EgressInfo, EncodedOutputs, WebhookEvent } from "livekit-server-sdk";
 import * as Sentry from "@sentry/node";
+import { confirmEgressStopped } from "./ConfirmEgressStopped";
+import type { RecordingRoomAccess } from "../RecordingRoomAccess";
 import {
     LIVEKIT_RECORDING_S3_ENDPOINT,
     LIVEKIT_RECORDING_S3_BUCKET,
@@ -129,6 +131,8 @@ export class LiveKitService {
         const token = new AccessToken(this.livekitApiKey, this.livekitApiSecret, {
             identity: this.getParticipantIdentity(user.spaceUserId),
             name: user.name,
+            // Limits the replay window; this alone does not revoke an issued token.
+            ...(process.env.RAYVEN_RECORDING_CONSENT_REQUIRED === "true" ? { ttl: "30s" } : {}),
             metadata: JSON.stringify({
                 userId: user.spaceUserId,
                 uuid: user.uuid,
@@ -152,6 +156,11 @@ export class LiveKitService {
         return token.toJwt();
     }
 
+    /** Token issuance only; callers must independently verify unanimous current consent. */
+    async generateRecordingRoomToken(access: RecordingRoomAccess, authenticatedUser: SpaceUser): Promise<string> {
+        return access.issueToken(authenticatedUser, (roomName, user) => this.generateToken(roomName, user));
+    }
+
     async deleteRoom(roomName: string): Promise<void> {
         try {
             await this.roomServiceClient.deleteRoom(getLivekitRoomName(roomName));
@@ -160,6 +169,15 @@ export class LiveKitService {
             // Comment this out to avoid spamming Sentry with errors when rooms are deleted
             // Sentry.captureException(error);
         }
+    }
+
+    /** Recording-only cleanup: unlike best-effort deleteRoom, failures propagate. */
+    async deleteRecordingRoomAndConfirm(roomName: string): Promise<void> {
+        if (!roomName.startsWith("rayven-recording-")) throw new Error("Not a recording room");
+        const name = getLivekitRoomName(roomName);
+        await this.roomServiceClient.deleteRoom(name);
+        const rooms = await this.roomServiceClient.listRooms([name]);
+        if (rooms.some((room) => room.name === name)) throw new Error("Recording room deletion was not confirmed");
     }
 
     private getParticipantIdentity(participantName: string): string {
@@ -251,6 +269,12 @@ export class LiveKitService {
             Sentry.captureException(error);
             throw new Error("Failed to start recording", { cause: error });
         }
+    }
+
+    /** Resolve true only from authoritative LiveKit state for the exact room and egress. */
+    async confirmRecordingStopped(egressId: string, spaceName: string): Promise<boolean> {
+        const roomName = getLivekitRoomName(spaceName);
+        return confirmEgressStopped(egressId, roomName, () => this.egressClient.listEgress({ egressId }));
     }
 
     async stopRecording(egressId?: string): Promise<void> {

@@ -139,6 +139,10 @@ export class CommunicationManager implements ICommunicationManager {
         return this._recordingManager.getRecordingState();
     }
 
+    public getRecordingEgressId(): string | undefined {
+        return this._recordingManager.getRecordingEgressId?.();
+    }
+
     public approveRecordingFor(user: SpaceUser): void {
         this._recordingManager.approveRecordingFor(user);
     }
