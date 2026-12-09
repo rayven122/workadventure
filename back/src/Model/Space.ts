@@ -123,9 +123,11 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             }
 
             const oldFilter = this.filterOneUser(user);
+            const oldIdentity = JSON.stringify([user.spaceUserId, user.uuid, user.isLogged]);
 
             const updateValues = applyFieldMask(spaceUser, updateMask);
             deepmergeInto(user, updateValues);
+            if (oldIdentity !== JSON.stringify([user.spaceUserId, user.uuid, user.isLogged])) this.invalidateRecordingConsent();
 
             const newFilter = this.filterOneUser(user);
 
@@ -631,7 +633,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                     if (!user || !userUuid || user.uuid !== userUuid) throw new Error("Participant not in space");
                     const subjects = this.recordingConsentSubjects();
                     this.recordingConsent.checkMembership(subjects);
-                    this.recordingConsent.approve(challengeId, `${spaceUserId}:${userUuid}`, Date.now());
+                    this.recordingConsent.approve(challengeId, JSON.stringify([spaceUserId, userUuid]), Date.now());
                     return { answer: { $case: "approveSpaceRecordingConsentAnswer", approveSpaceRecordingConsentAnswer: {} } };
                 }
                 case "startSpaceRecordingQuery": {
@@ -769,7 +771,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             this.recordingConsent.invalidate();
             throw new Error("All participants must be authenticated");
         }
-        return users.map((user) => `${user.spaceUserId}:${user.uuid}`);
+        return users.map((user) => JSON.stringify([user.spaceUserId, user.uuid]));
     }
 
     public async startRecording(user: SpaceUser) {
