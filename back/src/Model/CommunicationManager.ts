@@ -455,6 +455,9 @@ export class CommunicationManager implements ICommunicationManager {
     }
 
     public destroy(): void {
+        if (this.automaticAudio) {
+            void this.automaticAudio.lifecycle.close().catch(() => console.error("automatic_audio_shutdown_failed"));
+        }
         this._recordingManager.destroy();
     }
 }

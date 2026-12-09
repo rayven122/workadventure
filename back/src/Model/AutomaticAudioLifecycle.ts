@@ -17,13 +17,36 @@ export class AutomaticAudioLifecycle {
     private activeKey: string | undefined;
     private pending = Promise.resolve();
     private failed = false;
+    private closed = false;
+    private closing: Promise<void> | undefined;
 
     constructor(private readonly driver: AudioLifecycleDriver) {}
 
     /** Reconciliation is serialised so a membership change cannot race a start. */
     reconcile(snapshot: readonly AudioParticipant[]): Promise<void> {
+        if (this.closed) return Promise.reject(new Error("audio_lifecycle_closed"));
         const members = snapshot.map((member) => ({ ...member }));
-        const operation = this.pending.then(() => this.apply(members));
+        const operation = this.pending.then(() => {
+            if (this.closed) throw new Error("audio_lifecycle_closed");
+            return this.apply(members);
+        });
+        this.pending = operation.catch(() => undefined);
+        return operation;
+    }
+
+    /** Called when the Space is destroyed. Wait for a pending start before
+     * stopping; refuse any queued or subsequent reconciliation. */
+    close(): Promise<void> {
+        if (this.closed) return this.closing ?? this.pending;
+        this.closed = true;
+        const operation = this.pending.then(async () => {
+            if (this.activeKey !== undefined) {
+                try { await this.driver.stop({ quarantine: true }); }
+                catch (error) { this.failed = true; throw error; }
+                this.activeKey = undefined;
+            }
+        });
+        this.closing = operation;
         this.pending = operation.catch(() => undefined);
         return operation;
     }
