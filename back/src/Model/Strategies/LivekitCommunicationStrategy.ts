@@ -7,6 +7,7 @@ import * as Sentry from "@sentry/node";
 import type { ICommunicationSpace } from "../Interfaces/ICommunicationSpace";
 import type { IRecordableStrategy } from "../Interfaces/ICommunicationStrategy";
 import type { LiveKitService, RecordingStartInfo } from "../Services/LivekitService";
+import { withRecordingOperationLock } from "../RecordingOperationLock";
 
 export class LivekitCommunicationStrategy implements IRecordableStrategy {
     private usersReady: Set<string> = new Set();
@@ -229,6 +230,20 @@ export class LivekitCommunicationStrategy implements IRecordableStrategy {
     }
 
     private async sendLivekitInvitationMessage(user: SpaceUser): Promise<void> {
+        if (process.env.RAYVEN_RECORDING_CONSENT_REQUIRED === "true") {
+            return withRecordingOperationLock(this.space, () => this.sendGuardedInvitation(user));
+        }
+        return this.sendInvitation(user);
+    }
+
+    private async sendGuardedInvitation(user: SpaceUser): Promise<void> {
+        // The stop API returning does not establish that Egress has finished.
+        // Refuse new tokens while any session remains, including stopping.
+        if (this.space.getRecordingState().isRecording) throw new Error("Media admission blocked during recording");
+        return this.sendInvitation(user);
+    }
+
+    private async sendInvitation(user: SpaceUser): Promise<void> {
         const token = await this.livekitService.generateToken(this.space.getSpaceName(), user);
 
         this.space.dispatchPrivateEvent({

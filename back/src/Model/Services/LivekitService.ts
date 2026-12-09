@@ -15,6 +15,7 @@ import {
 } from "livekit-server-sdk";
 import type { CreateOptions, EgressInfo, EncodedOutputs, WebhookEvent } from "livekit-server-sdk";
 import * as Sentry from "@sentry/node";
+import { confirmEgressStopped } from "./ConfirmEgressStopped";
 import {
     LIVEKIT_RECORDING_S3_ENDPOINT,
     LIVEKIT_RECORDING_S3_BUCKET,
@@ -251,6 +252,12 @@ export class LiveKitService {
             Sentry.captureException(error);
             throw new Error("Failed to start recording", { cause: error });
         }
+    }
+
+    /** Resolve true only from authoritative LiveKit state for the exact room and egress. */
+    async confirmRecordingStopped(egressId: string, spaceName: string): Promise<boolean> {
+        const roomName = getLivekitRoomName(spaceName);
+        return confirmEgressStopped(egressId, roomName, () => this.egressClient.listEgress({ egressId }));
     }
 
     async stopRecording(egressId?: string): Promise<void> {

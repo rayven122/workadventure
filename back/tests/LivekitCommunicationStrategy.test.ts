@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SpaceUser } from "@workadventure/messages";
 import { LivekitCommunicationStrategy } from "../src/Model/Strategies/LivekitCommunicationStrategy";
 import type { ICommunicationSpace } from "../src/Model/Interfaces/ICommunicationSpace";
@@ -12,6 +12,22 @@ function createUser(spaceUserId: string): SpaceUser {
 }
 
 describe("LivekitCommunicationStrategy", () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it("does not issue a new media token while recording has not ended", async () => {
+        vi.stubEnv("RAYVEN_RECORDING_CONSENT_REQUIRED", "true");
+        const issue = vi.fn().mockResolvedValue("token");
+        const space = {
+            getRecordingState: () => ({ isRecording: true, recorder: "a", status: "stopping" }),
+            getSpaceName: () => "test-space",
+            dispatchPrivateEvent: vi.fn(),
+        } as unknown as ICommunicationSpace;
+        const strategy = new LivekitCommunicationStrategy(space, { generateToken: issue } as never);
+        const invoke = strategy as unknown as { sendLivekitInvitationMessage(user: SpaceUser): Promise<void> };
+        await expect(invoke.sendLivekitInvitationMessage(createUser("new"))).rejects.toThrow("admission blocked");
+        expect(issue).not.toHaveBeenCalled();
+        expect(space.dispatchPrivateEvent).not.toHaveBeenCalled();
+    });
     it("stops recording through the server path when the last streaming user leaves",async () => {
         const dispatchPrivateEvent = vi.fn();
         const stopRecordingByServer = vi.fn().mockResolvedValue(undefined);

@@ -11,6 +11,7 @@ import type { IRecordableStrategy } from "./Interfaces/ICommunicationStrategy";
 import { getLivekitRoomName } from "./Services/LivekitService";
 import { recordingAvailable } from "./RecordingAvailability";
 import { RecordingConsentGate } from "./RecordingConsentGate";
+import { withRecordingOperationLock } from "./RecordingOperationLock";
 
 export type RecordingStatus = "idle" | "starting" | "recording" | "stopping";
 
@@ -65,6 +66,13 @@ export class RecordingManager implements IRecordingManager {
     ) {}
 
     public async startRecording(user: SpaceUser): Promise<void> {
+        if (process.env.RAYVEN_RECORDING_CONSENT_REQUIRED === "true") {
+            return withRecordingOperationLock(this._space, () => this.startRecordingLocked(user));
+        }
+        return this.startRecordingLocked(user);
+    }
+
+    private async startRecordingLocked(user: SpaceUser): Promise<void> {
         // RAYVEN's consent flow is not yet connected to media admission. Fail
         // closed even if an operator accidentally configures LiveKit Egress.
         if (!recordingAvailable(process.env.RAYVEN_RECORDING_CONSENT_REQUIRED)) {

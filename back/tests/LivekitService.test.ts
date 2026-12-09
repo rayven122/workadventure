@@ -5,7 +5,7 @@ import { EgressStatus } from "livekit-server-sdk";
 import type { LivekitWebhookError } from "../src/Model/Services/LivekitService";
 import { LiveKitService } from "../src/Model/Services/LivekitService";
 
-function createService(stopEgress = vi.fn(), startRoomCompositeEgress = vi.fn(), receive = vi.fn()) {
+function createService(stopEgress = vi.fn(), startRoomCompositeEgress = vi.fn(), receive = vi.fn(), listEgress = vi.fn()) {
     return new LiveKitService(
         "http://livekit.local",
         "api-key",
@@ -22,6 +22,7 @@ function createService(stopEgress = vi.fn(), startRoomCompositeEgress = vi.fn(),
             ({
                 stopEgress,
                 startRoomCompositeEgress,
+                listEgress,
             } as never),
         () =>
             ({
@@ -43,6 +44,13 @@ function getTrackedRecordings(service: LiveKitService): Map<string, EgressInfo> 
 }
 
 describe("LiveKitService", () => {
+    it("queries authoritative Egress state for the requested recording and room", async () => {
+        const list = vi.fn().mockResolvedValue([{ egressId: "e1", roomName: "room", status: EgressStatus.EGRESS_COMPLETE }]);
+        const service = createService(vi.fn(), vi.fn(), vi.fn(), list);
+        expect(await service.confirmRecordingStopped("e1", "room")).toBe(true);
+        expect(list).toHaveBeenCalledWith({ egressId: "e1" });
+        expect(await service.confirmRecordingStopped("e1", "other")).toBe(false);
+    });
     it("ignores stop when the targeted egress is already complete locally", async () => {
         const stopEgress = vi.fn();
         const service = createService(stopEgress);

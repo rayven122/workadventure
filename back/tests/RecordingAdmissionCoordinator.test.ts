@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { RecordingAdmissionCoordinator } from "../src/Model/RecordingAdmissionCoordinator";
+import { withRecordingOperationLock } from "../src/Model/RecordingOperationLock";
 
 function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -8,6 +9,20 @@ function deferred<T>() {
 }
 
 describe("RecordingAdmissionCoordinator", () => {
+    it("serializes issuance and start on the same space after both success and failure", async () => {
+        const space = {};
+        const active = deferred<void>();
+        const later = vi.fn(async () => {});
+        const first = withRecordingOperationLock(space, () => active.promise);
+        const second = withRecordingOperationLock(space, later);
+        await Promise.resolve();
+        expect(later).not.toHaveBeenCalled();
+        active.resolve();
+        await Promise.all([first, second]);
+        expect(later).toHaveBeenCalledOnce();
+        await expect(withRecordingOperationLock(space, async () => { throw new Error("failed"); })).rejects.toThrow();
+        await expect(withRecordingOperationLock(space, later)).resolves.toBeUndefined();
+    });
     it("holds a new publisher until the exact recording is confirmed stopped", async () => {
         const c = new RecordingAdmissionCoordinator();
         await c.admit("a", async () => true, async () => {});
