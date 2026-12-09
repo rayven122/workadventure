@@ -39,6 +39,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     private metadata: Map<string, unknown>;
     private communicationManager: ICommunicationManager;
     private usersToNotify: Map<SpacesWatcher, Map<string, SpaceUser>>;
+    // Server-only identity; never included in participant broadcasts.
+    private readonly authenticatedSubjects = new Map<string, string>();
     // Number of users publishing at least one stream (camera, screen or microphone)
     private _nbPublishers = 0;
     // Number of users (number of users in this space)
@@ -108,6 +110,9 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public updateUser(sourceWatcher: SpacesWatcher, spaceUser: SpaceUser, updateMask: string[]) {
+        if (updateMask.includes("uuid") || updateMask.includes("isLogged")) {
+            this.authenticatedSubjects.delete(spaceUser.spaceUserId);
+        }
         // A change can turn a previously filtered user into a media publisher.
         this.assertAdmissionAllowed();
         try {
@@ -209,6 +214,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public removeUser(sourceWatcher: SpacesWatcher, spaceUserId: string): void {
+        // Drop on any removal; ambiguous/reconnected membership must re-authenticate.
+        this.authenticatedSubjects.delete(spaceUserId);
         let user: SpaceUser | undefined;
         try {
             const usersList = this.usersList(sourceWatcher);
@@ -335,6 +342,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     public removeWatcher(watcher: SpacesWatcher) {
         const spaceUsers = this.users.get(watcher);
         const spaceUsersToNotify = this.usersToNotify.get(watcher);
+
+        for (const userId of spaceUsers?.keys() ?? []) this.authenticatedSubjects.delete(userId);
 
         this.users.delete(watcher);
         this.usersToNotify.delete(watcher);
@@ -577,6 +586,9 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
 
     public syncUsersFromPusher(watcher: SpacesWatcher, users: SpaceUser[]) {
         this.assertAdmissionAllowed();
+        // A resync has no authenticated subjects. Never reuse prior identities.
+        for (const userId of this.users.get(watcher)?.keys() ?? []) this.authenticatedSubjects.delete(userId);
+        for (const user of users) this.authenticatedSubjects.delete(user.spaceUserId);
         this.users.set(watcher, new Map<string, SpaceUser>(users.map((user) => [user.spaceUserId, user])));
     }
 
@@ -609,7 +621,23 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                         throw new Error("Filter type mismatch when adding user to space");
                     }
 
-                    this.addUser(watcher, spaceQueryMessage.query.addSpaceUserQuery.user);
+                    const incoming = spaceQueryMessage.query.addSpaceUserQuery;
+                    const subject = incoming.authenticatedSubject;
+                    const user = incoming.user;
+                    if (!user) throw new Error("SpaceQueryMessage has no user");
+                    // Only server-verified OIDC sessions can supply an identity.
+                    // A missing subject is not a person and cannot be recorded.
+                    if (user.isLogged && subject?.startsWith("user:") && subject.length > 5) {
+                        this.authenticatedSubjects.set(user.spaceUserId, subject);
+                    } else {
+                        this.authenticatedSubjects.delete(user.spaceUserId);
+                    }
+                    try {
+                        this.addUser(watcher, user);
+                    } catch (error) {
+                        this.authenticatedSubjects.delete(user.spaceUserId);
+                        throw error;
+                    }
                     this._spaceUpdatedSubject.next(this);
                     return {
                         answer: {
@@ -722,6 +750,11 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         return Array.from(this.users.values())
             .flatMap((users: Map<string, SpaceUser>) => Array.from(users.values()))
             .find((user: SpaceUser) => user.spaceUserId === spaceUserId);
+    }
+
+    /** Identity is available only while the authenticated user remains present. */
+    public getAuthenticatedSubject(spaceUserId: string): string | undefined {
+        return this.getUser(spaceUserId) ? this.authenticatedSubjects.get(spaceUserId) : undefined;
     }
 
     public getSpaceName(): string {

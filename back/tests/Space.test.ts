@@ -8,6 +8,32 @@ import type { EventProcessor } from "../src/Model/EventProcessor";
 describe("Space with filter", () => {
     afterEach(() => vi.unstubAllEnvs());
 
+    it("keeps authenticated subject server-side and removes it on departure", async () => {
+        const space = new Space("private-identities", FilterType.ALL_USERS, mock<EventProcessor>(), [], "world");
+        const write = vi.fn();
+        const watcher = mock<SpacesWatcher>({ id: "watcher", write });
+        space.addWatcher(watcher);
+        const user = SpaceUser.fromPartial({ spaceUserId: "u1", uuid: "user@example.test", isLogged: true });
+        await space.handleQuery(watcher, { id: 1, spaceName: space.name, query: { $case: "addSpaceUserQuery", addSpaceUserQuery: { spaceName: space.name, user, filterType: FilterType.ALL_USERS, authenticatedSubject: "user:private-subject" } } });
+        expect(space.getAuthenticatedSubject("u1")).toBe("user:private-subject");
+        expect(JSON.stringify(write.mock.calls)).not.toContain("private-subject");
+        space.syncUsersFromPusher(watcher, [user]);
+        expect(space.getAuthenticatedSubject("u1")).toBeUndefined();
+        space.removeUser(watcher, "u1");
+        expect(space.getAuthenticatedSubject("u1")).toBeUndefined();
+        space.destroy();
+    });
+
+    it("does not use service or anonymous identities as human subjects", async () => {
+        const space = new Space("private-service", FilterType.ALL_USERS, mock<EventProcessor>(), [], "world");
+        const watcher = mock<SpacesWatcher>({ id: "watcher", write: vi.fn() });
+        space.addWatcher(watcher);
+        const user = SpaceUser.fromPartial({ spaceUserId: "bot", uuid: "bot@example.test", isLogged: true });
+        await space.handleQuery(watcher, { id: 1, spaceName: space.name, query: { $case: "addSpaceUserQuery", addSpaceUserQuery: { spaceName: space.name, user, filterType: FilterType.ALL_USERS, authenticatedSubject: "service:bot" } } });
+        expect(space.getAuthenticatedSubject("bot")).toBeUndefined();
+        space.destroy();
+    });
+
     it("rejects admission and state sync before publishing while recording is active", () => {
         vi.stubEnv("RAYVEN_RECORDING_CONSENT_REQUIRED", "true");
         const space = new Space("test", FilterType.ALL_USERS, mock<EventProcessor>(), [], "world");
