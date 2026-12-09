@@ -4,6 +4,7 @@ import type { EgressInfo } from "livekit-server-sdk";
 import { EgressStatus } from "livekit-server-sdk";
 import type { LivekitWebhookError } from "../src/Model/Services/LivekitService";
 import { LiveKitService } from "../src/Model/Services/LivekitService";
+import { RecordingRoomAccess } from "../src/Model/RecordingRoomAccess";
 
 function createService(stopEgress = vi.fn(), startRoomCompositeEgress = vi.fn(), receive = vi.fn(), listEgress = vi.fn(), rooms = { deleteRoom: vi.fn(), listRooms: vi.fn() }) {
     return new LiveKitService(
@@ -65,6 +66,17 @@ describe("LiveKitService", () => {
         const payload = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());
         expect(payload.exp - payload.nbf).toBeLessThanOrEqual(30);
         expect(payload.exp - payload.nbf).toBeGreaterThan(0);
+    });
+
+    it("generates the recording-room token only for a participant in the approved snapshot", async () => {
+        vi.stubEnv("RAYVEN_RECORDING_CONSENT_REQUIRED", "true");
+        const service = createService();
+        const access = new RecordingRoomAccess([{ spaceUserId: "one", uuid: "verified" }]);
+        await expect(service.generateRecordingRoomToken(access, SpaceUser.fromPartial({ spaceUserId: "one", uuid: "wrong" }))).rejects.toThrow();
+        const token = await service.generateRecordingRoomToken(access, SpaceUser.fromPartial({ spaceUserId: "one", uuid: "verified" }));
+        const payload = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());
+        expect(payload.video.room).toBe(access.getRoomName());
+        expect(payload.sub).toBe("one");
     });
     it("queries authoritative Egress state for the requested recording and room", async () => {
         const list = vi.fn().mockResolvedValue([{ egressId: "e1", roomName: "room", status: EgressStatus.EGRESS_COMPLETE }]);

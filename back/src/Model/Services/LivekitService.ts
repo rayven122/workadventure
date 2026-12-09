@@ -16,6 +16,7 @@ import {
 import type { CreateOptions, EgressInfo, EncodedOutputs, WebhookEvent } from "livekit-server-sdk";
 import * as Sentry from "@sentry/node";
 import { confirmEgressStopped } from "./ConfirmEgressStopped";
+import type { RecordingRoomAccess } from "../RecordingRoomAccess";
 import {
     LIVEKIT_RECORDING_S3_ENDPOINT,
     LIVEKIT_RECORDING_S3_BUCKET,
@@ -153,6 +154,11 @@ export class LiveKitService {
             ],
         });
         return token.toJwt();
+    }
+
+    /** Token issuance only; callers must independently verify unanimous current consent. */
+    async generateRecordingRoomToken(access: RecordingRoomAccess, authenticatedUser: SpaceUser): Promise<string> {
+        return access.issueToken(authenticatedUser, (roomName, user) => this.generateToken(roomName, user));
     }
 
     async deleteRoom(roomName: string): Promise<void> {
