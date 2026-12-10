@@ -127,14 +127,14 @@ export class LiveKitService {
         await this.roomServiceClient.createRoom(createOptions);
     }
 
-    async generateToken(roomName: string, user: SpaceUser): Promise<string> {
+    async generateToken(roomName: string, user: SpaceUser, recordingOnly = false): Promise<string> {
         const livekitRoomName = getLivekitRoomName(roomName);
 
         const token = new AccessToken(this.livekitApiKey, this.livekitApiSecret, {
             identity: this.getParticipantIdentity(user.spaceUserId),
             name: user.name,
             // Limits the replay window; this alone does not revoke an issued token.
-            ...(process.env.RAYVEN_RECORDING_CONSENT_REQUIRED === "true" ? { ttl: "30s" } : {}),
+            ...(recordingOnly || process.env.RAYVEN_RECORDING_CONSENT_REQUIRED === "true" ? { ttl: "30s" } : {}),
             metadata: JSON.stringify({
                 userId: user.spaceUserId,
                 uuid: user.uuid,
@@ -160,7 +160,7 @@ export class LiveKitService {
 
     /** Token issuance only; callers must independently verify current identities. */
     async generateRecordingRoomToken(access: RecordingRoomAccess, authenticatedUser: SpaceUser): Promise<string> {
-        return access.issueToken(authenticatedUser, (roomName, user) => this.generateToken(roomName, user));
+        return access.issueToken(authenticatedUser, (roomName, user) => this.generateToken(roomName, user, true));
     }
 
     /** Point-in-time verification only; this is not complete membership history. */
