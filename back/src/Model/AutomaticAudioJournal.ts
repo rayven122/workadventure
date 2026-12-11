@@ -18,6 +18,7 @@ export class AutomaticAudioJournal {
     private readonly endpoint: URL;
     private state: JournalState = "new";
     private sequence = 0;
+    private membersCount = 0;
     private roomHash: string | undefined;
     private egressId: string | undefined;
     private pending: Promise<void> = Promise.resolve();
@@ -58,13 +59,14 @@ export class AutomaticAudioJournal {
     members(participants: readonly AudioParticipant[], observedAt: number): Promise<void> {
         const snapshot = participants.map((participant) => ({ subject: participant.subject, email: participant.email?.toLowerCase() ?? "" }));
         return this.enqueue(async () => {
-            if (this.state !== "recording" || snapshot.length > 50 || !Number.isSafeInteger(observedAt) || observedAt < 0 || observedAt > this.now() ||
+            if (this.state !== "recording" || this.membersCount >= 500 || snapshot.length > 50 || !Number.isSafeInteger(observedAt) || observedAt < 0 || observedAt > this.now() ||
                 new Set(snapshot.map((item) => item.subject)).size !== snapshot.length ||
                 new Set(snapshot.map((item) => item.email)).size !== snapshot.length ||
                 snapshot.some((item) => !/^user:[A-Za-z0-9_.:@+-]{1,195}$/.test(item.subject) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item.email))) {
                 throw new Error("audio_journal_members_invalid");
             }
             await this.post("members", { participants: snapshot, observedAt });
+            this.membersCount++;
         });
     }
 
