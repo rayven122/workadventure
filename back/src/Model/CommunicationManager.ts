@@ -190,11 +190,13 @@ export class CommunicationManager implements ICommunicationManager {
             subject: automatic.authenticatedSubject(user.spaceUserId) ?? "",
             email: automatic.authenticatedEmail?.(user.spaceUserId),
         }));
-        try { automatic.observeMembers?.(members); }
-        catch { console.error("automatic_audio_shadow_history_unproven"); }
+        if (automatic.observeMembers) {
+            try { automatic.observeMembers(members); }
+            catch { console.error("automatic_audio_shadow_history_unproven"); }
+        }
         // Recording errors never prevent the conversation itself. The lifecycle
         // retains failed/ambiguous state and will not issue another start.
-        void automatic.lifecycle.reconcile(members).catch(() => {
+        automatic.lifecycle.reconcile(members).catch(() => {
             console.error("automatic_audio_reconcile_failed");
         });
     }
@@ -459,7 +461,7 @@ export class CommunicationManager implements ICommunicationManager {
 
     public destroy(): void {
         if (this.automaticAudio) {
-            void this.automaticAudio.lifecycle.close().catch(() => console.error("automatic_audio_shutdown_failed"));
+            this.automaticAudio.lifecycle.close().catch(() => console.error("automatic_audio_shutdown_failed"));
         }
         this._recordingManager.destroy();
     }

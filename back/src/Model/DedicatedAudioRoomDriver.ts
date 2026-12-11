@@ -21,7 +21,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         private readonly space: ICommunicationSpace,
         private readonly livekit: LiveKitService,
         private readonly resolveUser: (id: string, subject: string) => SpaceUser | undefined,
-        private readonly wait: () => Promise<void> = () => new Promise((resolve) => setTimeout(resolve, 1_000)),
+        private readonly wait: () => Promise<void> = () => new Promise((resolve) => { setTimeout(resolve, 1_000); }),
         private readonly transfer?: (recordingId: string, artifact: FinalAudioArtifact) => Promise<{ sha256: string; key: string; bytes: number }>,
     ) {}
 
@@ -45,8 +45,8 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
             // external recovery worker can reconcile a crash after Egress starts.
             await journal.room(room);
             await this.livekit.createRoom(room);
-            for (let i = 0; i < verified.length; i++) {
-                const user = verified[i];
+            await verified.reduce(async (previous, user, i) => {
+                await previous;
                 const member = participants[i];
                 if (!user || !member || this.resolveUser(member.spaceUserId, member.subject)?.uuid !== user.uuid) throw new Error("audio_membership_changed");
                 const token = await this.livekit.generateRecordingRoomToken(access, user);
@@ -54,13 +54,8 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
                 this.space.dispatchPrivateEvent({ spaceName: this.space.getSpaceName(), receiverUserId: user.spaceUserId,
                     senderUserId: user.spaceUserId, spaceEvent: { event: { $case: "automaticAudioInvitationMessage",
                         automaticAudioInvitationMessage: { recordingId, token, serverUrl: this.livekit.getLivekitFrontendUrl() } } } });
-            }
-            let ready = false;
-            for (let i = 0; i < 15; i++) {
-                try { await this.livekit.confirmRecordingRoomParticipants(access); ready = true; break; }
-                catch { if (i === 14) throw new Error("audio_room_membership_unverified"); await this.wait(); }
-            }
-            if (!ready || participants.some((member, i) => this.resolveUser(member.spaceUserId, member.subject)?.uuid !== verified[i]?.uuid)) {
+            }, Promise.resolve());
+            if (!await this.confirmParticipants(access, 15) || participants.some((member, i) => this.resolveUser(member.spaceUserId, member.subject)?.uuid !== verified[i]?.uuid)) {
                 throw new Error("audio_membership_changed");
             }
             // Once the request leaves this process, failure may still have created
@@ -124,15 +119,9 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         const room = access.getRoomName();
         await access.shutdown(async () => {
             await this.livekit.stopRecording(egressId);
-            for (let i = 0; i < 15; i++) {
-                if (await this.livekit.confirmRecordingStopped(egressId, room)) {
-                    this.finalArtifact = await this.livekit.getFinalAudioArtifact(egressId, room, recordingId);
-                    options.onStopped?.();
-                    return;
-                }
-                await this.wait();
-            }
-            throw new Error("audio_egress_stop_unconfirmed");
+            if (!await this.confirmStopped(egressId, room, 15)) throw new Error("audio_egress_stop_unconfirmed");
+            this.finalArtifact = await this.livekit.getFinalAudioArtifact(egressId, room, recordingId);
+            options.onStopped?.();
         }, (name) => this.livekit.deleteRecordingRoomAndConfirm(name));
         const artifact = this.finalArtifact;
         if (!artifact || !this.transfer) throw new Error("audio_transfer_unavailable");
@@ -155,6 +144,24 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
             } catch { /* room deletion and Egress shutdown must still be attempted */ }
         }
         this.invited = [];
+    }
+
+    private async confirmParticipants(access: RecordingRoomAccess, remaining: number): Promise<boolean> {
+        try {
+            await this.livekit.confirmRecordingRoomParticipants(access);
+            return true;
+        } catch {
+            if (remaining <= 1) return false;
+            await this.wait();
+            return this.confirmParticipants(access, remaining - 1);
+        }
+    }
+
+    private async confirmStopped(egressId: string, room: string, remaining: number): Promise<boolean> {
+        if (await this.livekit.confirmRecordingStopped(egressId, room)) return true;
+        if (remaining <= 1) return false;
+        await this.wait();
+        return this.confirmStopped(egressId, room, remaining - 1);
     }
 
     private membersStillMatch(): boolean {

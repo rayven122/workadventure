@@ -1,5 +1,5 @@
 import type { AudioLifecycleDriver, AudioParticipant } from "./AutomaticAudioLifecycle";
-import { AutomaticAudioJournal, type QuarantinedAudioProof } from "./AutomaticAudioJournal";
+import type { AutomaticAudioJournal, QuarantinedAudioProof } from "./AutomaticAudioJournal";
 
 /**
  * Coordinates recording with a durable quarantine journal. The journal is not
