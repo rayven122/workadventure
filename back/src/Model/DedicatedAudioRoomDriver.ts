@@ -22,7 +22,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         private readonly livekit: LiveKitService,
         private readonly resolveUser: (id: string, subject: string) => SpaceUser | undefined,
         private readonly wait: () => Promise<void> = () => new Promise((resolve) => setTimeout(resolve, 1_000)),
-        private readonly transfer?: (recordingId: string, artifact: FinalAudioArtifact) => Promise<{ sha256: string; key: string }>,
+        private readonly transfer?: (recordingId: string, artifact: FinalAudioArtifact) => Promise<{ sha256: string; key: string; bytes: number }>,
     ) {}
 
     async start(participants: readonly AudioParticipant[], recordingId?: string, journal?: AudioRecordingJournal): Promise<void> {
@@ -136,7 +136,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         const artifact = this.finalArtifact;
         if (!artifact || !this.transfer) throw new Error("audio_transfer_unavailable");
         const copied = await this.transfer(recordingId, artifact);
-        this.transferred = { ...copied, bytes: artifact.bytes };
+        this.transferred = copied;
         this.access = undefined;
         this.egressId = undefined;
         this.recordingId = undefined;

@@ -23,7 +23,7 @@ function setup() {
     const resolve = vi.fn((id: string, subject: string) => members.some((member) => member.spaceUserId === id && member.subject === subject)
         ? SpaceUser.fromPartial({ spaceUserId: id, uuid: id }) : undefined);
     const journal = { room: vi.fn().mockResolvedValue(undefined), started: vi.fn().mockResolvedValue(undefined) };
-    const transfer = vi.fn().mockResolvedValue({ sha256: "a".repeat(64), key: "audio/private.m4a" });
+    const transfer = vi.fn().mockResolvedValue({ sha256: "a".repeat(64), key: "audio/private.m4a", bytes: 5 });
     const driver = new DedicatedAudioRoomDriver(space as unknown as ICommunicationSpace, livekit as unknown as LiveKitService, resolve, async () => undefined, transfer);
     return { driver, livekit, space, resolve, transfer, journal };
 }
