@@ -15,6 +15,8 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
     private finalArtifact: FinalAudioArtifact | undefined;
     private transferred: { sha256: string; key: string; bytes: number } | undefined;
     private invited: string[] = [];
+    private participants: AudioParticipant[] = [];
+    private participantUuids = new Map<string, string>();
     constructor(
         private readonly space: ICommunicationSpace,
         private readonly livekit: LiveKitService,
@@ -71,6 +73,8 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
             this.egressId = result.egressId;
             if (result.roomName !== getLivekitRoomName(room)) throw new Error("audio_egress_room_mismatch");
             await journal.started(room, result.egressId);
+            this.participants = participants.map((participant) => ({ ...participant }));
+            this.participantUuids = new Map(verified.map((user) => [user.spaceUserId, user.uuid]));
             this.started = true;
         } catch (error) {
             this.disconnectPublishers(recordingId);
@@ -89,6 +93,18 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
 
     getEgressId(): string | undefined {
         return this.egressId;
+    }
+
+    async verifyRunning(): Promise<void> {
+        const access = this.access;
+        if (!this.started || !access || this.participants.length < 2 ||
+            !this.membersStillMatch()) {
+            throw new Error("audio_membership_unverified");
+        }
+        await this.livekit.confirmRecordingRoomParticipants(access);
+        if (!this.membersStillMatch()) {
+            throw new Error("audio_membership_unverified");
+        }
     }
 
     getFinalArtifact(): FinalAudioArtifact | undefined {
@@ -124,6 +140,8 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         this.access = undefined;
         this.egressId = undefined;
         this.recordingId = undefined;
+        this.participants = [];
+        this.participantUuids.clear();
         this.started = false;
     }
 
@@ -136,5 +154,12 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
             } catch { /* room deletion and Egress shutdown must still be attempted */ }
         }
         this.invited = [];
+    }
+
+    private membersStillMatch(): boolean {
+        return this.participants.every((participant) => {
+            const user = this.resolveUser(participant.spaceUserId, participant.subject);
+            return Boolean(user && user.uuid && this.participantUuids.get(participant.spaceUserId) === user.uuid);
+        });
     }
 }

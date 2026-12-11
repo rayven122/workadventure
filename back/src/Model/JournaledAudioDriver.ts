@@ -62,7 +62,10 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         this.heartbeatTimer = setInterval(() => {
             if (this.heartbeatPending) return;
             this.heartbeatPending = true;
-            void journal.heartbeat().catch(async () => {
+            void (async () => {
+                await this.driver.verifyRunning?.();
+                await journal.heartbeat();
+            })().catch(async () => {
                 try { await this.stop({ quarantine: true }); } catch { /* reconciliation is required */ }
                 this.failed = true;
             }).finally(() => { this.heartbeatPending = false; });

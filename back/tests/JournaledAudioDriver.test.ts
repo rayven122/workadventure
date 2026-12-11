@@ -7,12 +7,27 @@ const output = { sha256: "a".repeat(64), key: "audio/test.m4a", bytes: 5 };
 
 function setup() {
     const journal = { intent: vi.fn().mockResolvedValue(undefined), heartbeat: vi.fn().mockResolvedValue(undefined), dirty: vi.fn().mockResolvedValue(undefined), closed: vi.fn().mockResolvedValue(undefined) };
-    const driver = { start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined) };
+    const driver = { start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined),
+        verifyRunning: vi.fn().mockResolvedValue(undefined) };
     const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal, () => "egress", () => 0, () => output);
     return { journal, driver, wrapped };
 }
 
 describe("journaled automatic audio", () => {
+    it("stops and quarantines when a recording-room participant disappears", async () => {
+        vi.useFakeTimers();
+        try {
+            const { journal, driver, wrapped } = setup();
+            driver.verifyRunning.mockRejectedValue(new Error("participant_missing"));
+            await wrapped.start(members);
+            await vi.advanceTimersByTimeAsync(30_000);
+            expect(driver.verifyRunning).toHaveBeenCalledOnce();
+            expect(journal.heartbeat).not.toHaveBeenCalled();
+            expect(journal.dirty).toHaveBeenCalledOnce();
+            expect(driver.stop).toHaveBeenCalledOnce();
+            await expect(wrapped.start(members)).rejects.toThrow("audio_journal_unresolved");
+        } finally { vi.useRealTimers(); }
+    });
     it("stops and prevents restart when a heartbeat fails", async () => {
         vi.useFakeTimers();
         try {

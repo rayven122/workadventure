@@ -63,6 +63,15 @@ describe("dedicated audio room", () => {
         expect(f.livekit.startRecording).not.toHaveBeenCalled();
         expect(f.livekit.deleteRecordingRoomAndConfirm).toHaveBeenCalledOnce();
     });
+    it("detects a participant identity changing after recording starts", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
+        const f = setup();
+        await f.driver.start(members, recordingId, f.journal);
+        await expect(f.driver.verifyRunning()).resolves.toBeUndefined();
+        f.resolve.mockImplementationOnce(() => SpaceUser.fromPartial({ spaceUserId: "one", uuid: "changed" }));
+        await expect(f.driver.verifyRunning()).rejects.toThrow("audio_membership_unverified");
+        await f.driver.stop({ quarantine: true });
+    });
     it("keeps the room quarantined when Egress startup outcome is unknown", async () => {
         vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
         const f = setup();
