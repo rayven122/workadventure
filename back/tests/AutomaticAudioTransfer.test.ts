@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
+import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
 import { describe, expect, it, vi } from "vitest";
-import { transferAutomaticAudio } from "../src/Model/AutomaticAudioTransfer";
+import { encodeAutomaticAudio, transferAutomaticAudio } from "../src/Model/AutomaticAudioTransfer";
 
 const id = "12345678-1234-4123-8123-123456789abc";
 const body = Buffer.from("audio bytes");
@@ -27,14 +31,53 @@ function setup() {
         throw new Error("unexpected command");
     }) };
     return { source, dest, head, options: { source: source as unknown as S3Client, destination: dest as unknown as S3Client,
-        sourceBucket: "quarantine", destinationBucket: "private-ledger", recordingId: id, artifact } };
+        sourceBucket: "quarantine", destinationBucket: "private-ledger", recordingId: id, artifact, encode: copyFile } };
 }
 describe("private audio transfer", () => {
+    it.skipIf(spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status !== 0 || spawnSync("ffprobe", ["-version"], { stdio: "ignore" }).status !== 0)("converts synthetic PCM to playable AAC", async () => {
+        const directory = await mkdtemp(join(tmpdir(), "wa-encode-test-"));
+        const input = join(directory, "input.mp4");
+        const output = join(directory, "output.m4a");
+        try {
+            const generated = spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "pcm_s16le", input], { stdio: "ignore" });
+            expect(generated.status).toBe(0);
+            await encodeAutomaticAudio(input, output);
+            const probe = spawnSync("ffprobe", ["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "default=noprint_wrappers=1:nokey=1", output], { encoding: "utf8" });
+            expect(probe.status).toBe(0);
+            expect(probe.stdout.trim()).toBe("aac");
+        } finally { await rm(directory, { recursive: true, force: true }); }
+    });
     it("hashes exact streamed bytes, writes without overwriting and verifies the destination", async () => {
         const f = setup();
         const result = await transferAutomaticAudio(f.options);
         expect(result.sha256).toBe(createHash("sha256").update(body).digest("hex"));
         expect(result.key).toMatch(/^audio\/.*\.m4a$/);
+        expect(result.bytes).toBe(body.length);
+    });
+    it("checksums and records the converted bytes rather than the source", async () => {
+        const f = setup();
+        const converted = Buffer.from("converted aac bytes different from input");
+        const expected = createHash("sha256").update(converted).digest("base64");
+        f.dest.send.mockImplementation(async (command: unknown) => {
+            if (command instanceof PutObjectCommand) {
+                expect(command.input.ContentLength).toBe(converted.length);
+                expect(command.input.ChecksumSHA256).toBe(expected);
+                const chunks: Buffer[] = [];
+                for await (const chunk of command.input.Body as Readable) chunks.push(Buffer.from(chunk));
+                expect(Buffer.concat(chunks)).toEqual(converted);
+                return {};
+            }
+            if (command instanceof HeadObjectCommand) return { ContentLength: converted.length, ChecksumSHA256: expected };
+            throw new Error("unexpected command");
+        });
+        const result = await transferAutomaticAudio({ ...f.options, encode: async (_input, output) => { await writeFile(output, converted); } });
+        expect(result.bytes).toBe(converted.length);
+        expect(result.sha256).toBe(createHash("sha256").update(converted).digest("hex"));
+    });
+    it("does not publish when conversion fails", async () => {
+        const f = setup();
+        await expect(transferAutomaticAudio({ ...f.options, encode: async () => { throw new Error("encode_failed"); } })).rejects.toThrow("encode_failed");
+        expect(f.dest.send).not.toHaveBeenCalled();
     });
     it("does not upload a source with the wrong size", async () => {
         const f = setup();

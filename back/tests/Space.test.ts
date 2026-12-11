@@ -8,6 +8,18 @@ import type { EventProcessor } from "../src/Model/EventProcessor";
 describe("Space with filter", () => {
     afterEach(() => vi.unstubAllEnvs());
 
+    it("advances the watcher generation even if a watcher later rejoins", () => {
+        const space = new Space("watchers", FilterType.ALL_USERS, mock<EventProcessor>(), [], "world");
+        const watcher = mock<SpacesWatcher>({ id: "watcher", write: vi.fn() });
+        const revision = () => (space as unknown as { audioWatcherRevision: number }).audioWatcherRevision;
+        expect(revision()).toBe(0);
+        space.addWatcher(watcher);
+        space.removeWatcher(watcher);
+        space.addWatcher(watcher);
+        expect(revision()).toBe(3);
+        space.removeWatcher(watcher);
+    });
+
     it("keeps authenticated subject server-side and removes it on departure", async () => {
         const space = new Space("private-identities", FilterType.ALL_USERS, mock<EventProcessor>(), [], "world");
         const write = vi.fn();

@@ -75,8 +75,11 @@ export interface CommunicationManagerDependencies {
         lifecycle: AutomaticAudioLifecycle;
         authenticatedSubject(spaceUserId: string): string | undefined;
         authenticatedEmail?(spaceUserId: string): string | undefined;
+        observeMembers?(members: readonly { spaceUserId: string; subject: string; email?: string }[]): void;
     };
-    automaticAudioFactory?: (recordings: IRecordingManager) => NonNullable<CommunicationManagerDependencies["automaticAudio"]>;
+    automaticAudioFactory?: (
+        recordings: IRecordingManager,
+    ) => NonNullable<CommunicationManagerDependencies["automaticAudio"]>;
 }
 
 /**
@@ -137,7 +140,8 @@ export class CommunicationManager implements ICommunicationManager {
         this._recordingManager =
             dependencies.recordingManager ??
             new RecordingManager(this.space, this.orchestrator, this.userRegistry, this.lifecycleManager);
-        this.automaticAudio = dependencies.automaticAudio ?? dependencies.automaticAudioFactory?.(this._recordingManager);
+        this.automaticAudio =
+            dependencies.automaticAudio ?? dependencies.automaticAudioFactory?.(this._recordingManager);
 
         // Initialize transition policy with LiveKit availability checker
         this.policy =
@@ -189,9 +193,16 @@ export class CommunicationManager implements ICommunicationManager {
             subject: automatic.authenticatedSubject(user.spaceUserId) ?? "",
             email: automatic.authenticatedEmail?.(user.spaceUserId),
         }));
+        if (automatic.observeMembers) {
+            try {
+                automatic.observeMembers(members);
+            } catch {
+                console.error("automatic_audio_shadow_history_unproven");
+            }
+        }
         // Recording errors never prevent the conversation itself. The lifecycle
         // retains failed/ambiguous state and will not issue another start.
-        void automatic.lifecycle.reconcile(members).catch(() => {
+        automatic.lifecycle.reconcile(members).catch(() => {
             console.error("automatic_audio_reconcile_failed");
         });
     }
@@ -456,7 +467,7 @@ export class CommunicationManager implements ICommunicationManager {
 
     public destroy(): void {
         if (this.automaticAudio) {
-            void this.automaticAudio.lifecycle.close().catch(() => console.error("automatic_audio_shutdown_failed"));
+            this.automaticAudio.lifecycle.close().catch(() => console.error("automatic_audio_shutdown_failed"));
         }
         this._recordingManager.destroy();
     }

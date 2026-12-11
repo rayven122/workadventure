@@ -1448,9 +1448,11 @@ export class SocketManager {
                 joinSpaceMessage.propertiesToSync,
                 joinSpaceMessage.world,
                 undefined,
-                (uuid) => this.proximityGroups.get(joinSpaceMessage.spaceName)?.getUsers().some(
-                    (member) => member.uuid === uuid && member.isLogged && !member.disconnected,
-                ) ?? false,
+                (uuid) =>
+                    this.proximityGroups
+                        .get(joinSpaceMessage.spaceName)
+                        ?.getUsers()
+                        .some((member) => member.uuid === uuid && member.isLogged && !member.disconnected) ?? false,
                 this.proximityGroups.has(joinSpaceMessage.spaceName),
             );
             this.spaces.set(joinSpaceMessage.spaceName, space);
@@ -1711,7 +1713,7 @@ export class SocketManager {
         clientEventsEmitter.deleteSpaceSubject.next(space);
     }
 
-    async handleSpaceQueryMessage(pusher: SpacesWatcher, spaceQueryMessage: SpaceQueryMessage) {
+    async handleSpaceQueryMessage(pusher: SpacesWatcher, spaceQueryMessage: SpaceQueryMessage): Promise<boolean> {
         const space = this.spaces.get(spaceQueryMessage.spaceName);
 
         if (!space) {
@@ -1721,7 +1723,7 @@ export class SocketManager {
         if (!spaceQueryMessage.query) {
             console.error("SpaceQueryMessage has no query");
             Sentry.captureException("SpaceQueryMessage has no query");
-            return;
+            return false;
         }
 
         try {
@@ -1736,10 +1738,11 @@ export class SocketManager {
                     },
                 },
             });
+            return Boolean(answer.answer && answer.answer.$case !== "error");
         } catch (e) {
             console.error("Error while handling space query", e);
             Sentry.captureException("Error while handling space query");
-            return;
+            return false;
         }
     }
 

@@ -106,7 +106,8 @@ export class SpaceConnection implements SpaceConnectionInterface {
                         case "kickOffMessage":
                         case "publicEvent":
                         case "privateEvent":
-                        case "spaceAnswerMessage": {
+                        case "spaceAnswerMessage":
+                        case "recordingEvidenceBarrier": {
                             const spaceName = this.extractSpaceName(message);
                             if (spaceName) {
                                 const space = this.spacePerBackId.get(backId)?.get(spaceName);
@@ -229,6 +230,7 @@ export class SpaceConnection implements SpaceConnectionInterface {
         spaceStreamToBackPromise
             .then((spaceStreamToBack) => {
                 spaceStreamToBack.write({
+                    recordingMembershipCursor: space.forwarder?.recordingCursor?.(spaceStreamToBack),
                     message: {
                         $case: "joinSpaceMessage",
                         joinSpaceMessage: {
@@ -328,6 +330,8 @@ export class SpaceConnection implements SpaceConnectionInterface {
             case "spaceAnswerMessage": {
                 return message.message.spaceAnswerMessage?.spaceName;
             }
+            case "recordingEvidenceBarrier":
+                return message.message.recordingEvidenceBarrier.spaceName;
             case "pingMessage":
                 return undefined;
             default: {

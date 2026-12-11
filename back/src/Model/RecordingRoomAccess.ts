@@ -20,7 +20,12 @@ export class RecordingRoomAccess {
         if (participants.length === 0) throw new Error("Recording participants are required");
         const identities = new Set<string>();
         for (const participant of participants) {
-            if (!participant.spaceUserId || !participant.uuid || this.approved.has(participant.spaceUserId) || identities.has(participant.uuid)) {
+            if (
+                !participant.spaceUserId ||
+                !participant.uuid ||
+                this.approved.has(participant.spaceUserId) ||
+                identities.has(participant.uuid)
+            ) {
                 throw new Error("Recording participants must be uniquely authenticated");
             }
             this.approved.set(participant.spaceUserId, participant.uuid);
@@ -59,15 +64,27 @@ export class RecordingRoomAccess {
     ): Promise<void> {
         if (this.closed || this.issued.size !== this.approved.size) throw new Error("Recording room not ready");
         const participants = await list(this.roomName);
-        if (this.closed || participants.length !== this.approved.size) throw new Error("Recording room participants differ");
+        if (this.closed || participants.length !== this.approved.size)
+            throw new Error("Recording room participants differ");
         const seen = new Set<string>();
         for (const participant of participants) {
-            if (!participant.active || seen.has(participant.identity)) throw new Error("Recording room participants differ");
+            if (!participant.active || seen.has(participant.identity))
+                throw new Error("Recording room participants differ");
             seen.add(participant.identity);
             let metadata: unknown;
-            try { metadata = JSON.parse(participant.metadata); } catch { throw new Error("Recording room participants differ"); }
-            if (!metadata || typeof metadata !== "object" || !("userId" in metadata) || !("uuid" in metadata) ||
-                metadata.userId !== participant.identity || metadata.uuid !== this.approved.get(participant.identity)) {
+            try {
+                metadata = JSON.parse(participant.metadata);
+            } catch {
+                throw new Error("Recording room participants differ");
+            }
+            if (
+                !metadata ||
+                typeof metadata !== "object" ||
+                !("userId" in metadata) ||
+                !("uuid" in metadata) ||
+                metadata.userId !== participant.identity ||
+                metadata.uuid !== this.approved.get(participant.identity)
+            ) {
                 throw new Error("Recording room participants differ");
             }
         }
@@ -82,7 +99,10 @@ export class RecordingRoomAccess {
      * Withdraw access immediately; destroy this room only after the exact Egress
      * is known to be terminal. The caller must supply authenticated operations.
      */
-    public async shutdown(stopAndConfirm: () => Promise<void>, destroyRoom: (name: string) => Promise<void>): Promise<void> {
+    public async shutdown(
+        stopAndConfirm: () => Promise<void>,
+        destroyRoom: (name: string) => Promise<void>,
+    ): Promise<void> {
         this.close();
         if (this.destroyed) return;
         if (this.shutdownPromise) return this.shutdownPromise;

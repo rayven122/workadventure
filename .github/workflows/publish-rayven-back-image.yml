@@ -1,0 +1,61 @@
+name: WorkAdventure back image for RAYVEN
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - back/**
+      - libs/**
+      - messages/**
+      - package.json
+      - package-lock.json
+      - .github/workflows/publish-rayven-back-image.yml
+  workflow_dispatch:
+
+concurrency:
+  group: rayven-back-image-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    name: Build and publish back image
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the immutable source revision
+        uses: actions/checkout@v5
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish a multi-architecture image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: back/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: true
+          sbom: true
+          tags: |
+            ghcr.io/rayven122/workadventure-back:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/rayven122/workadventure
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Record the immutable deployment reference
+        run: |
+          echo "image=ghcr.io/rayven122/workadventure-back:sha-${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"

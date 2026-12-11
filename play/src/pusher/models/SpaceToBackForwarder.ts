@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type {
     FilterType,
     PusherToBackSpaceMessage,
@@ -24,6 +25,8 @@ import {
 const debug = Debug("space-to-back-forwarder");
 
 export interface SpaceToBackForwarderInterface {
+    recordingCursor?(connection: object): { spaceName: string; generation: string; sequence: number } | undefined;
+    forwardShadowBarrier?(barrier: { spaceName: string; barrierId: string }): Promise<void>;
     registerUser(client: PusherWebSocket, filterType: FilterType): Promise<void>;
     updateUser(spaceUser: PartialSpaceUser, updateMask: string[]): void;
     unregisterUser(socket: PusherWebSocket): Promise<void>;
@@ -38,11 +41,63 @@ export interface SpaceToBackForwarderInterface {
 }
 
 export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
+    // Shadow evidence only: a new transport gets a new generation. It is never
+    // consumed as an authorization signal until a producer end barrier exists.
+    private evidenceConnection: object | undefined;
+    private evidenceGeneration = "";
+    private evidenceSequence = 0;
+    private readonly pendingMembership = new Set<Promise<unknown>>();
+    private evidenceInvalid = false;
     constructor(
         private readonly _space: Space,
         private readonly eventProcessor: EventProcessor,
         private readonly _clientEventsEmitter = clientEventsEmitter,
+        private readonly evidenceEnabled = () => process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true",
     ) {}
+    recordingCursor(connection: object): { spaceName: string; generation: string; sequence: number } | undefined {
+        if (!this.evidenceEnabled()) return undefined;
+        if (this.evidenceConnection !== connection) {
+            this.evidenceConnection = connection;
+            this.evidenceGeneration = randomUUID();
+            this.evidenceSequence = 0;
+        }
+        return { spaceName: this._space.name, generation: this.evidenceGeneration, sequence: this.evidenceSequence++ };
+    }
+    /** A membership mutation is registered before its first asynchronous wait.
+     * A rejected or ambiguous query makes this generation unusable as evidence. */
+    private trackMembership<T>(operation: Promise<T>): Promise<T> {
+        this.pendingMembership.add(operation);
+        return operation.then(
+            (value) => {
+                this.pendingMembership.delete(operation);
+                return value;
+            },
+            (error: unknown) => {
+                this.pendingMembership.delete(operation);
+                this.evidenceInvalid = true;
+                throw error;
+            },
+        );
+    }
+
+    async forwardShadowBarrier(barrier: { spaceName: string; barrierId: string }): Promise<void> {
+        if (!this.evidenceEnabled() || this.evidenceInvalid || barrier.spaceName !== this._space.name) return;
+        // Recheck after each wait: more membership operations may have begun.
+        try {
+            await this.flushMembership();
+        } catch {
+            this.evidenceInvalid = true;
+            return;
+        }
+        if (!this.evidenceInvalid)
+            this.forwardMessageToSpaceBack({ $case: "recordingEvidenceBarrier", recordingEvidenceBarrier: barrier });
+    }
+
+    private async flushMembership(): Promise<void> {
+        if (!this.pendingMembership.size) return;
+        await Promise.all([...this.pendingMembership]);
+        return this.flushMembership();
+    }
     async registerUser(client: PusherWebSocket, filterType: FilterType): Promise<void> {
         const socketData = client.getUserData();
         const spaceUserId = socketData.spaceUserId;
@@ -105,16 +160,18 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
 
             this._space._localConnectedUser.set(spaceUserId, client);
 
-            await this._space.query.send({
-                $case: "addSpaceUserQuery",
-                addSpaceUserQuery: {
-                    spaceName: this._space.name,
-                    user: spaceUser,
-                    filterType: filterType,
-                    authenticatedSubject: socketData.authenticatedSubject,
-                    authenticatedEmail: socketData.authenticatedEmail,
-                },
-            });
+            await this.trackMembership(
+                this._space.query.send({
+                    $case: "addSpaceUserQuery",
+                    addSpaceUserQuery: {
+                        spaceName: this._space.name,
+                        user: spaceUser,
+                        filterType: filterType,
+                        authenticatedSubject: socketData.authenticatedSubject,
+                        authenticatedEmail: socketData.authenticatedEmail,
+                    },
+                }),
+            );
 
             debug(`${this._space.name} : user add sent ${spaceUser.spaceUserId}`);
         } catch (e) {
@@ -173,14 +230,16 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
         }
 
         try {
-            await this._space.query.send({
-                $case: "removeSpaceUserQuery",
-                removeSpaceUserQuery: {
-                    spaceName: this._space.name,
-                    spaceUserId,
-                },
-                // TODO: we should consider adding an abort signal here
-            });
+            await this.trackMembership(
+                this._space.query.send({
+                    $case: "removeSpaceUserQuery",
+                    removeSpaceUserQuery: {
+                        spaceName: this._space.name,
+                        spaceUserId,
+                    },
+                    // TODO: we should consider adding an abort signal here
+                }),
+            );
         } finally {
             userData.spaces.delete(this._space.name);
             this._space._localConnectedUser.delete(spaceUserId);
@@ -227,9 +286,21 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
                     });
                     return;
                 }
+                const kind = pusherToBackSpaceMessage?.$case;
+                const query =
+                    kind === "spaceQueryMessage" ? pusherToBackSpaceMessage.spaceQueryMessage.query?.$case : undefined;
+                const isMembership =
+                    kind === "recordingEvidenceBarrier" ||
+                    kind === "leaveSpaceMessage" ||
+                    kind === "updateSpaceUserMessage" ||
+                    kind === "syncSpaceUsersMessage" ||
+                    query === "addSpaceUserQuery" ||
+                    query === "removeSpaceUserQuery";
+                const recordingMembershipCursor = isMembership ? this.recordingCursor(spaceStreamToBack) : undefined;
                 spaceStreamToBack.write(
                     {
                         message: pusherToBackSpaceMessage,
+                        recordingMembershipCursor,
                     },
                     (error: unknown) => {
                         if (error) {
@@ -313,11 +384,20 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
     }
 
     sendPrivateEvent(event: PrivateEventFrontToPusher, senderSocket: SocketData): void {
-        const senderSpaceUser = this._space.users.get(senderSocket.spaceUserId);
-
         if (!event.spaceEvent?.event) {
             throw new Error("Event is required in spaceEvent");
         }
+
+        // Only the back may issue recording-room credentials. Forwarding this
+        // message from a participant would let them redirect another user's mic.
+        if (
+            event.spaceEvent.event.$case === "automaticAudioInvitationMessage" ||
+            event.spaceEvent.event.$case === "automaticAudioDisconnectMessage"
+        ) {
+            throw new Error("Server-only private event");
+        }
+
+        const senderSpaceUser = this._space.users.get(senderSocket.spaceUserId);
 
         const processedEvent = this.eventProcessor.processPrivateEvent(event.spaceEvent.event, senderSpaceUser);
 

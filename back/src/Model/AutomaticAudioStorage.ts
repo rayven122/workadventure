@@ -5,14 +5,25 @@ import type { FinalAudioArtifact } from "./AutomaticAudioArtifact";
 function endpoint(value: string | undefined, requireTls: boolean): string | undefined {
     try {
         const url = new URL(value ?? "");
-        if ((requireTls ? url.protocol !== "https:" : !["http:", "https:"].includes(url.protocol)) ||
-            url.username || url.password || url.search || url.hash || url.pathname !== "/") return undefined;
+        if (
+            (requireTls ? url.protocol !== "https:" : !["http:", "https:"].includes(url.protocol)) ||
+            url.username ||
+            url.password ||
+            url.search ||
+            url.hash ||
+            url.pathname !== "/"
+        )
+            return undefined;
         return url.toString();
-    } catch { return undefined; }
+    } catch {
+        return undefined;
+    }
 }
 
 /** Invalid or missing dedicated secrets leave automatic recording disabled. */
-export function createAutomaticAudioTransfer(env: NodeJS.ProcessEnv): ((id: string, artifact: FinalAudioArtifact) => Promise<{ sha256: string; key: string }>) | undefined {
+export function createAutomaticAudioTransfer(
+    env: NodeJS.ProcessEnv,
+): ((id: string, artifact: FinalAudioArtifact) => Promise<{ sha256: string; key: string; bytes: number }>) | undefined {
     const sourceEndpoint = endpoint(env.RAYVEN_AUTO_AUDIO_S3_ENDPOINT, false);
     const destinationEndpoint = endpoint(env.RAYVEN_AUTO_AUDIO_R2_ENDPOINT, true);
     const sourceBucket = env.RAYVEN_AUTO_AUDIO_S3_BUCKET;
@@ -23,11 +34,32 @@ export function createAutomaticAudioTransfer(env: NodeJS.ProcessEnv): ((id: stri
     const destinationAccess = env.RAYVEN_AUTO_AUDIO_R2_ACCESS_KEY;
     const destinationSecret = env.RAYVEN_AUTO_AUDIO_R2_SECRET_KEY;
     const destinationRegion = env.RAYVEN_AUTO_AUDIO_R2_REGION;
-    if (!sourceEndpoint || !destinationEndpoint || !sourceBucket || !destinationBucket || sourceBucket === destinationBucket ||
-        !sourceAccess || !sourceSecret || !sourceRegion || !destinationAccess || !destinationSecret || !destinationRegion) return undefined;
-    const source = new S3Client({ endpoint: sourceEndpoint, region: sourceRegion, forcePathStyle: true,
-        credentials: { accessKeyId: sourceAccess, secretAccessKey: sourceSecret } });
-    const destination = new S3Client({ endpoint: destinationEndpoint, region: destinationRegion, forcePathStyle: true,
-        credentials: { accessKeyId: destinationAccess, secretAccessKey: destinationSecret } });
-    return (recordingId, artifact) => transferAutomaticAudio({ source, destination, sourceBucket, destinationBucket, recordingId, artifact });
+    if (
+        !sourceEndpoint ||
+        !destinationEndpoint ||
+        !sourceBucket ||
+        !destinationBucket ||
+        sourceBucket === destinationBucket ||
+        !sourceAccess ||
+        !sourceSecret ||
+        !sourceRegion ||
+        !destinationAccess ||
+        !destinationSecret ||
+        !destinationRegion
+    )
+        return undefined;
+    const source = new S3Client({
+        endpoint: sourceEndpoint,
+        region: sourceRegion,
+        forcePathStyle: true,
+        credentials: { accessKeyId: sourceAccess, secretAccessKey: sourceSecret },
+    });
+    const destination = new S3Client({
+        endpoint: destinationEndpoint,
+        region: destinationRegion,
+        forcePathStyle: true,
+        credentials: { accessKeyId: destinationAccess, secretAccessKey: destinationSecret },
+    });
+    return (recordingId, artifact) =>
+        transferAutomaticAudio({ source, destination, sourceBucket, destinationBucket, recordingId, artifact });
 }
