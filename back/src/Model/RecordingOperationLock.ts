@@ -6,7 +6,7 @@ export function withRecordingOperationLock<T>(space: object, operation: () => Pr
     const result = tail.then(operation);
     const settled = result.then(() => undefined, () => undefined);
     tails.set(space, settled);
-    void settled.then(() => {
+    settled.then(() => {
         if (tails.get(space) === settled) tails.delete(space);
     });
     return result;

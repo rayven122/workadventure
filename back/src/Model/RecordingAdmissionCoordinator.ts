@@ -43,7 +43,7 @@ export class RecordingAdmissionCoordinator {
     }
 
     public approve(subject: string): Promise<void> {
-        return this.serialize(async () => { this.assertAvailable(); this.gate.approve(subject); });
+        return this.serialize(() => { this.assertAvailable(); this.gate.approve(subject); return Promise.resolve(); });
     }
 
     public start(subject: string, startEgress: () => Promise<void>): Promise<void> {

@@ -1,5 +1,5 @@
-import type { BackToPusherSpaceMessage } from "@workadventure/messages";
 import { randomUUID } from "node:crypto";
+import type { BackToPusherSpaceMessage } from "@workadventure/messages";
 import * as Sentry from "@sentry/node";
 import Debug from "debug";
 import type { SpaceSocket } from "../SpaceManager";

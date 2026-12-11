@@ -16,7 +16,6 @@ import {
 } from "livekit-server-sdk";
 import type { CreateOptions, EgressInfo, EncodedOutputs, WebhookEvent } from "livekit-server-sdk";
 import * as Sentry from "@sentry/node";
-import { confirmEgressStopped } from "./ConfirmEgressStopped";
 import type { RecordingRoomAccess } from "../RecordingRoomAccess";
 import { readFinalAudioArtifact, type FinalAudioArtifact } from "../AutomaticAudioArtifact";
 import {
@@ -26,6 +25,7 @@ import {
     LIVEKIT_RECORDING_S3_SECRET_KEY,
     LIVEKIT_RECORDING_S3_REGION,
 } from "../../Enum/EnvironmentVariable";
+import { confirmEgressStopped } from "./ConfirmEgressStopped";
 
 const defaultRoomServiceClient = (livekitHost: string, livekitApiKey: string, livekitApiSecret: string) =>
     new RoomServiceClient(livekitHost, livekitApiKey, livekitApiSecret);

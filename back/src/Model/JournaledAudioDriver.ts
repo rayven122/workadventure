@@ -78,7 +78,7 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         this.heartbeatTimer = setInterval(() => {
             if (this.heartbeatPending) return;
             this.heartbeatPending = true;
-            void (async () => {
+            (async () => {
                 await this.driver.verifyRunning?.();
                 await journal.heartbeat();
             })().catch(async () => {
@@ -96,7 +96,7 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         const key = this.membersKey(participants);
         if (key === this.lastMembers) return;
         this.lastMembers = key;
-        void journal.members(participants, observedAt).catch(() => {
+        journal.members(participants, observedAt).catch(() => {
             // The journal poisons itself on ambiguous writes. stop() will still
             // stop Egress and retain dirty/quarantined state.
             this.evidencePoisoned = true;
