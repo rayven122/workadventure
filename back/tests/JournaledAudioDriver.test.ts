@@ -91,6 +91,24 @@ describe("journaled automatic audio", () => {
         expect(journal.members.mock.invocationCallOrder[0]).toBeLessThan(journal.dirty.mock.invocationCallOrder[0]);
     });
 
+    it("records membership changes while Egress is stopping in shadow mode, then stays dirty", async () => {
+        const { journal, driver } = setup();
+        let finish!: () => void;
+        const gate = new Promise<void>((resolve) => { finish = resolve; });
+        driver.stop.mockImplementationOnce(async () => { await gate; });
+        const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal,
+            () => "egress", () => 0, () => output, undefined, undefined, true);
+        await wrapped.start(members);
+        const stopping = wrapped.stop({ quarantine: true });
+        wrapped.observeMembers([members[1]], 101);
+        expect(journal.members).toHaveBeenCalledOnce();
+        expect(journal.dirty).not.toHaveBeenCalled();
+        finish();
+        await stopping;
+        expect(journal.members.mock.invocationCallOrder[0]).toBeLessThan(journal.dirty.mock.invocationCallOrder[0]);
+        expect(journal.dirty).toHaveBeenCalledOnce();
+    });
+
     it("does not start or retry when the intent response is ambiguous", async () => {
         const { journal, driver, wrapped } = setup();
         journal.intent.mockRejectedValueOnce(new Error("timeout"));

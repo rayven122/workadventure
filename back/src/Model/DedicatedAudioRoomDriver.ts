@@ -115,7 +115,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         return this.transferred;
     }
 
-    async stop(_options: { quarantine: true }): Promise<void> {
+    async stop(options: { quarantine: true; onStopped?: () => void }): Promise<void> {
         const access = this.access;
         const egressId = this.egressId;
         const recordingId = this.recordingId;
@@ -127,6 +127,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
             for (let i = 0; i < 15; i++) {
                 if (await this.livekit.confirmRecordingStopped(egressId, room)) {
                     this.finalArtifact = await this.livekit.getFinalAudioArtifact(egressId, room, recordingId);
+                    options.onStopped?.();
                     return;
                 }
                 await this.wait();

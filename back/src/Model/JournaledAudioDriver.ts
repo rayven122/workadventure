@@ -13,6 +13,7 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
     private heartbeatPending = false;
     private stopPromise: Promise<void> | undefined;
     private lastMembers = "";
+    private egressStopped = false;
 
     constructor(
         private readonly driver: AudioLifecycleDriver,
@@ -22,6 +23,7 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         private readonly getTransferred: () => { sha256: string; key: string; bytes: number } | undefined = () => undefined,
         private readonly observeStoppedBoundary?: () => Promise<void>,
         private readonly observeStartedBoundary?: (participants: readonly AudioParticipant[]) => Promise<void>,
+        private readonly captureDuringStop = false,
     ) {}
 
     async start(participants: readonly AudioParticipant[]): Promise<void> {
@@ -37,6 +39,7 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             throw error;
         }
         this.current = journal;
+        this.egressStopped = false;
         this.lastMembers = this.membersKey(participants);
         if (this.membershipRevision() !== revision) {
             this.failed = true;
@@ -84,7 +87,7 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
     /** Queue membership evidence before reconciliation can request a stop. */
     observeMembers(participants: readonly AudioParticipant[], observedAt: number): void {
         const journal = this.current;
-        if (!journal || this.failed || this.stopPromise) return;
+        if (!journal || this.failed || (this.stopPromise && (!this.captureDuringStop || this.egressStopped))) return;
         const key = this.membersKey(participants);
         if (key === this.lastMembers) return;
         this.lastMembers = key;
@@ -114,20 +117,22 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         const egressId = this.getEgressId();
         if (!journal || !egressId || this.failed) throw new Error("audio_journal_unresolved");
         let journalFailed = false;
-        try {
-            // The membership change was asynchronous: the interval must stay
-            // dirty even when Egress later reports a clean stop.
-            await journal.dirty();
-        } catch {
-            journalFailed = true;
+        if (!this.captureDuringStop) {
+            try { await journal.dirty(); } catch { journalFailed = true; }
         }
         try {
             // Stop even if journaling failed; never leave recording running just
             // because the audit service is unavailable.
-            await this.driver.stop(options);
+            await this.driver.stop({ ...options, onStopped: () => { this.egressStopped = true; } });
+            this.egressStopped = true;
             if (this.observeStoppedBoundary) {
                 try { await this.observeStoppedBoundary(); }
                 catch { console.error("automatic_audio_shadow_boundary_unproven"); }
+            }
+            // The shadow history is never a publication proof. Even when the
+            // snapshot stream is complete, this draft always remains dirty.
+            if (this.captureDuringStop) {
+                try { await journal.dirty(); } catch { journalFailed = true; }
             }
             if (journalFailed) throw new Error("audio_journal_unresolved");
             const output = this.getTransferred();

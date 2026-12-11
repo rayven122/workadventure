@@ -12,7 +12,7 @@ export interface AudioLifecycleDriver {
     verifyRunning?(): Promise<void>;
     /** Resolves only after Egress has stopped. Membership changes quarantine the
      * entire previous segment until exact access boundaries are verified. */
-    stop(options: { quarantine: true }): Promise<void>;
+    stop(options: { quarantine: true; onStopped?: () => void }): Promise<void>;
 }
 
 export class AutomaticAudioLifecycle {
