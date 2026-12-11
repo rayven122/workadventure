@@ -10,12 +10,14 @@ function createRoom() {
     } satisfies AudioPublisherRoom;
 }
 
-function stream(track: MediaStreamTrack): MediaStream {
+type TestTrack = { readyState: string; stop: ReturnType<typeof vi.fn> };
+
+function stream(track: TestTrack): MediaStream {
     return { getAudioTracks: () => [track], getVideoTracks: () => [{ kind: "video" }] } as MediaStream;
 }
 
-function track(): MediaStreamTrack {
-    return { readyState: "live", stop: vi.fn() } as unknown as MediaStreamTrack;
+function track(): TestTrack {
+    return { readyState: "live", stop: vi.fn() };
 }
 
 describe("AutomaticAudioPublisher", () => {
