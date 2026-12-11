@@ -171,21 +171,21 @@ const spaceManager = {
 
         call.on("data", (message: PusherToBackSpaceMessage) => {
             const space = process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" ? membershipSpace(message) : undefined;
-            if (!space) { void handleMessage(message, false); return; }
+            if (!space) { handleMessage(message, false).catch(() => console.error("recording_membership_message_failed")); return; }
             let queue = membershipQueues.get(space);
             if (!queue) {
                 queue = new RecordingMembershipQueue(() => membershipShadow.invalidate(space));
                 membershipQueues.set(space, queue);
             }
             let started = false;
-            void queue.enqueue(async () => {
+            queue.enqueue(async () => {
                 started = true;
                 await handleMessage(message, true);
             }).catch(() => {
                 console.error("recording_membership_queue_invalid");
                 // Evidence is poisoned, but don't lose normal membership traffic.
                 // A disconnected transport must never resurrect its users.
-                if (!started && !disconnected) void handleMessage(message, false);
+                if (!started && !disconnected) handleMessage(message, false).catch(() => console.error("recording_membership_message_failed"));
             });
         })
             .on("error", (e) => {

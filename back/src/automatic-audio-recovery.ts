@@ -2,8 +2,8 @@ import { EgressClient, RoomServiceClient } from "livekit-server-sdk";
 import { AutomaticAudioRecovery } from "./Model/AutomaticAudioRecovery";
 
 /** Explicit one-shot recovery worker. It is never started by the web server. */
-async function main(): Promise<void> {
-    if (process.env.RAYVEN_AUTO_AUDIO_RECOVERY_ENABLED !== "true") return;
+async function main(): Promise<number> {
+    if (process.env.RAYVEN_AUTO_AUDIO_RECOVERY_ENABLED !== "true") return 0;
     const host = process.env.LIVEKIT_HOST;
     const livekitKey = process.env.LIVEKIT_API_KEY;
     const livekitSecret = process.env.LIVEKIT_API_SECRET;
@@ -22,10 +22,10 @@ async function main(): Promise<void> {
     const result = await runner.run();
     // Counts only; do not log room, account, recording IDs, or JWTs.
     console.log(JSON.stringify({ event: "automatic_audio_recovery", ...result }));
-    if (result.unresolved > 0) process.exitCode = 1;
+    return result.unresolved > 0 ? 1 : 0;
 }
 
-void main().catch(() => {
+main().then((code) => { process.exitCode = code; }, () => {
     console.error("automatic_audio_recovery_failed");
     process.exitCode = 1;
 });

@@ -8,6 +8,6 @@ export function withRecordingOperationLock<T>(space: object, operation: () => Pr
     tails.set(space, settled);
     settled.then(() => {
         if (tails.get(space) === settled) tails.delete(space);
-    });
+    }, () => undefined);
     return result;
 }
