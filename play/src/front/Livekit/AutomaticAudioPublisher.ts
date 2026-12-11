@@ -11,10 +11,18 @@ export interface AudioPublisherRoom {
 function createRoom(): AudioPublisherRoom {
     const room = new Room({ stopLocalTrackOnUnpublish: false });
     return {
-        connect: async (url, token) => { await room.connect(url, token, { autoSubscribe: false }); },
-        publish: async (track) => { await room.localParticipant.publishTrack(track, { source: Track.Source.Microphone }); },
-        unpublish: async (track) => { await room.localParticipant.unpublishTrack(track, false); },
-        disconnect: async () => { await room.disconnect(false); },
+        connect: async (url, token) => {
+            await room.connect(url, token, { autoSubscribe: false });
+        },
+        publish: async (track) => {
+            await room.localParticipant.publishTrack(track, { source: Track.Source.Microphone });
+        },
+        unpublish: async (track) => {
+            await room.localParticipant.unpublishTrack(track, false);
+        },
+        disconnect: async () => {
+            await room.disconnect(false);
+        },
     };
 }
 
@@ -35,7 +43,9 @@ export class AutomaticAudioPublisher {
             if (endpoint.protocol !== "wss:" || endpoint.username || endpoint.password || endpoint.hash) {
                 return Promise.reject(new Error("audio_publisher_invalid"));
             }
-        } catch { return Promise.reject(new Error("audio_publisher_invalid")); }
+        } catch {
+            return Promise.reject(new Error("audio_publisher_invalid"));
+        }
         this.requestedId = id;
         const generation = ++this.generation;
         return this.enqueue(async () => {
@@ -45,7 +55,10 @@ export class AutomaticAudioPublisher {
             this.current = { id, room };
             try {
                 await room.connect(url, token);
-                if (generation !== this.generation || this.destroyed) { await this.clearCurrent(); return; }
+                if (generation !== this.generation || this.destroyed) {
+                    await this.clearCurrent();
+                    return;
+                }
                 await this.syncTrack(generation);
             } catch (error) {
                 await this.clearCurrent();

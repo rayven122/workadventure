@@ -46,12 +46,14 @@ vi.mock("../../Phaser/Game/GameManager", () => ({
 
 // Mock SimplePeer
 vi.mock("../../WebRtc/SimplePeer", () => ({
-    SimplePeer: vi.fn().mockImplementation(function () { return {
-        closeAllConnections: vi.fn(),
-        dispatchStream: audioRecordingMocks.peerDispatch,
-        shutdown: vi.fn(),
-        destroy: audioRecordingMocks.peerDestroy,
-    }; }),
+    SimplePeer: vi.fn().mockImplementation(function () {
+        return {
+            closeAllConnections: vi.fn(),
+            dispatchStream: audioRecordingMocks.peerDispatch,
+            shutdown: vi.fn(),
+            destroy: audioRecordingMocks.peerDestroy,
+        };
+    }),
 }));
 
 vi.mock("../../Stores/ScreenSharingStore", () => {
@@ -210,18 +212,31 @@ describe("Space test", () => {
     });
 
     it("preserves the WebRTC conversation while the independent audio recorder starts and stops", async () => {
-        const space = await Space.create("recording-test", FilterType.ALL_USERS, defaultRoomConnectionMock,
-            defaultPropertiesToSync, signal, { metadata: new Map() });
-        const send = (event: unknown) => space.dispatchPrivateMessage({
-            spaceName: "recording-test", sender: createSpaceUser({ spaceUserId: "user" }),
-            spaceEvent: { event },
-        } as never);
+        const space = await Space.create(
+            "recording-test",
+            FilterType.ALL_USERS,
+            defaultRoomConnectionMock,
+            defaultPropertiesToSync,
+            signal,
+            { metadata: new Map() },
+        );
+        const send = (event: unknown) =>
+            space.dispatchPrivateMessage({
+                spaceName: "recording-test",
+                sender: createSpaceUser({ spaceUserId: "user" }),
+                spaceEvent: { event },
+            } as never);
         send({ $case: "switchMessage", switchMessage: { strategy: "WEBRTC" } });
         const stream = {} as MediaStream;
         space.spacePeerManager.dispatchStream(stream);
-        send({ $case: "automaticAudioInvitationMessage", automaticAudioInvitationMessage: {
-            recordingId: "id", serverUrl: "wss://example.test", token: "token",
-        } });
+        send({
+            $case: "automaticAudioInvitationMessage",
+            automaticAudioInvitationMessage: {
+                recordingId: "id",
+                serverUrl: "wss://example.test",
+                token: "token",
+            },
+        });
         send({ $case: "automaticAudioDisconnectMessage", automaticAudioDisconnectMessage: { recordingId: "id" } });
         expect(audioRecordingMocks.peerDispatch).toHaveBeenCalledWith(stream);
         expect(audioRecordingMocks.start).toHaveBeenCalledWith("id", "wss://example.test", "token");

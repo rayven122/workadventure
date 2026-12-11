@@ -67,22 +67,30 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
      * A rejected or ambiguous query makes this generation unusable as evidence. */
     private trackMembership<T>(operation: Promise<T>): Promise<T> {
         this.pendingMembership.add(operation);
-        return operation.then((value) => {
-            this.pendingMembership.delete(operation);
-            return value;
-        }, (error: unknown) => {
-            this.pendingMembership.delete(operation);
-            this.evidenceInvalid = true;
-            throw error;
-        });
+        return operation.then(
+            (value) => {
+                this.pendingMembership.delete(operation);
+                return value;
+            },
+            (error: unknown) => {
+                this.pendingMembership.delete(operation);
+                this.evidenceInvalid = true;
+                throw error;
+            },
+        );
     }
 
     async forwardShadowBarrier(barrier: { spaceName: string; barrierId: string }): Promise<void> {
         if (!this.evidenceEnabled() || this.evidenceInvalid || barrier.spaceName !== this._space.name) return;
         // Recheck after each wait: more membership operations may have begun.
-        try { await this.flushMembership(); }
-        catch { this.evidenceInvalid = true; return; }
-        if (!this.evidenceInvalid) this.forwardMessageToSpaceBack({ $case: "recordingEvidenceBarrier", recordingEvidenceBarrier: barrier });
+        try {
+            await this.flushMembership();
+        } catch {
+            this.evidenceInvalid = true;
+            return;
+        }
+        if (!this.evidenceInvalid)
+            this.forwardMessageToSpaceBack({ $case: "recordingEvidenceBarrier", recordingEvidenceBarrier: barrier });
     }
 
     private async flushMembership(): Promise<void> {
@@ -152,16 +160,18 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
 
             this._space._localConnectedUser.set(spaceUserId, client);
 
-            await this.trackMembership(this._space.query.send({
-                $case: "addSpaceUserQuery",
-                addSpaceUserQuery: {
-                    spaceName: this._space.name,
-                    user: spaceUser,
-                    filterType: filterType,
-                    authenticatedSubject: socketData.authenticatedSubject,
-                    authenticatedEmail: socketData.authenticatedEmail,
-                },
-            }));
+            await this.trackMembership(
+                this._space.query.send({
+                    $case: "addSpaceUserQuery",
+                    addSpaceUserQuery: {
+                        spaceName: this._space.name,
+                        user: spaceUser,
+                        filterType: filterType,
+                        authenticatedSubject: socketData.authenticatedSubject,
+                        authenticatedEmail: socketData.authenticatedEmail,
+                    },
+                }),
+            );
 
             debug(`${this._space.name} : user add sent ${spaceUser.spaceUserId}`);
         } catch (e) {
@@ -220,14 +230,16 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
         }
 
         try {
-            await this.trackMembership(this._space.query.send({
-                $case: "removeSpaceUserQuery",
-                removeSpaceUserQuery: {
-                    spaceName: this._space.name,
-                    spaceUserId,
-                },
-                // TODO: we should consider adding an abort signal here
-            }));
+            await this.trackMembership(
+                this._space.query.send({
+                    $case: "removeSpaceUserQuery",
+                    removeSpaceUserQuery: {
+                        spaceName: this._space.name,
+                        spaceUserId,
+                    },
+                    // TODO: we should consider adding an abort signal here
+                }),
+            );
         } finally {
             userData.spaces.delete(this._space.name);
             this._space._localConnectedUser.delete(spaceUserId);
@@ -275,10 +287,15 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
                     return;
                 }
                 const kind = pusherToBackSpaceMessage?.$case;
-                const query = kind === "spaceQueryMessage" ? pusherToBackSpaceMessage.spaceQueryMessage.query?.$case : undefined;
-                const isMembership = kind === "recordingEvidenceBarrier" || kind === "leaveSpaceMessage" ||
-                    kind === "updateSpaceUserMessage" || kind === "syncSpaceUsersMessage" ||
-                    query === "addSpaceUserQuery" || query === "removeSpaceUserQuery";
+                const query =
+                    kind === "spaceQueryMessage" ? pusherToBackSpaceMessage.spaceQueryMessage.query?.$case : undefined;
+                const isMembership =
+                    kind === "recordingEvidenceBarrier" ||
+                    kind === "leaveSpaceMessage" ||
+                    kind === "updateSpaceUserMessage" ||
+                    kind === "syncSpaceUsersMessage" ||
+                    query === "addSpaceUserQuery" ||
+                    query === "removeSpaceUserQuery";
                 const recordingMembershipCursor = isMembership ? this.recordingCursor(spaceStreamToBack) : undefined;
                 spaceStreamToBack.write(
                     {
@@ -373,8 +390,10 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
 
         // Only the back may issue recording-room credentials. Forwarding this
         // message from a participant would let them redirect another user's mic.
-        if (event.spaceEvent.event.$case === "automaticAudioInvitationMessage" ||
-            event.spaceEvent.event.$case === "automaticAudioDisconnectMessage") {
+        if (
+            event.spaceEvent.event.$case === "automaticAudioInvitationMessage" ||
+            event.spaceEvent.event.$case === "automaticAudioDisconnectMessage"
+        ) {
             throw new Error("Server-only private event");
         }
 

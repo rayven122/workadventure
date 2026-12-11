@@ -165,15 +165,21 @@ export class SpacePeerManager {
         this._communicationState = new DefaultCommunicationState();
 
         this.rxJsUnsubscribers.push(
-            this.space.observePrivateEvent(CommunicationMessageType.AUTOMATIC_AUDIO_INVITATION_MESSAGE).subscribe((message) => {
-                const { recordingId, serverUrl, token } = message.automaticAudioInvitationMessage;
-                this.automaticAudioPublisher.start(recordingId, serverUrl, token)
-                    .catch(() => console.error("automatic_audio_publisher_start_failed"));
-            }),
-            this.space.observePrivateEvent(CommunicationMessageType.AUTOMATIC_AUDIO_DISCONNECT_MESSAGE).subscribe((message) => {
-                this.automaticAudioPublisher.stop(message.automaticAudioDisconnectMessage.recordingId)
-                    .catch(() => console.error("automatic_audio_publisher_stop_failed"));
-            }),
+            this.space
+                .observePrivateEvent(CommunicationMessageType.AUTOMATIC_AUDIO_INVITATION_MESSAGE)
+                .subscribe((message) => {
+                    const { recordingId, serverUrl, token } = message.automaticAudioInvitationMessage;
+                    this.automaticAudioPublisher
+                        .start(recordingId, serverUrl, token)
+                        .catch(() => console.error("automatic_audio_publisher_start_failed"));
+                }),
+            this.space
+                .observePrivateEvent(CommunicationMessageType.AUTOMATIC_AUDIO_DISCONNECT_MESSAGE)
+                .subscribe((message) => {
+                    this.automaticAudioPublisher
+                        .stop(message.automaticAudioDisconnectMessage.recordingId)
+                        .catch(() => console.error("automatic_audio_publisher_stop_failed"));
+                }),
         );
 
         this._effectiveScreenSharingLocalStreamStore = deriveSwitchStore(
@@ -615,7 +621,9 @@ export class SpacePeerManager {
 
     dispatchStream(mediaStream: MediaStream): void {
         this.currentMediaStream = mediaStream;
-        this.automaticAudioPublisher.updateStream(mediaStream).catch(() => console.error("automatic_audio_publisher_update_failed"));
+        this.automaticAudioPublisher
+            .updateStream(mediaStream)
+            .catch(() => console.error("automatic_audio_publisher_update_failed"));
         this._communicationState.dispatchStream(mediaStream);
     }
 

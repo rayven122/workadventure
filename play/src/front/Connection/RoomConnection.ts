@@ -1843,10 +1843,13 @@ export class RoomConnection implements RoomConnection {
     }
 
     public async approveRecordingConsent(spaceName: string): Promise<void> {
-        const answer = await this.query({
-            $case: "approveRecordingConsentQuery",
-            approveRecordingConsentQuery: { spaceName },
-        }, { timeout: recordingQueryTimeoutMs });
+        const answer = await this.query(
+            {
+                $case: "approveRecordingConsentQuery",
+                approveRecordingConsentQuery: { spaceName },
+            },
+            { timeout: recordingQueryTimeoutMs },
+        );
         if (answer.$case !== "approveRecordingConsentAnswer") throw new Error("Unexpected answer");
     }
 

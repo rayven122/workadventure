@@ -71,7 +71,16 @@ export class JWTTokenManager {
         authenticatedSubject?: string,
         authenticatedEmail?: string,
     ): Promise<string> {
-        return new SignJWT({ identifier, accessToken, username, locale, tags, matrixUserId, authenticatedSubject, authenticatedEmail })
+        return new SignJWT({
+            identifier,
+            accessToken,
+            username,
+            locale,
+            tags,
+            matrixUserId,
+            authenticatedSubject,
+            authenticatedEmail,
+        })
             .setExpirationTime("30d")
             .setProtectedHeader({ alg: "HS256" })
             .sign(secret);
