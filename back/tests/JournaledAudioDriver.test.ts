@@ -6,7 +6,7 @@ const members = [{ spaceUserId: "a", subject: "user:a", email: "a@example.test" 
 const output = { sha256: "a".repeat(64), key: "audio/test.m4a", bytes: 5 };
 
 function setup() {
-    const journal = { sendQuarantinedReceipt: vi.fn().mockResolvedValue(undefined), intent: vi.fn().mockResolvedValue(undefined), members: vi.fn().mockResolvedValue(undefined), heartbeat: vi.fn().mockResolvedValue(undefined), dirty: vi.fn().mockResolvedValue(undefined), closed: vi.fn().mockResolvedValue(undefined) };
+    const journal = { sendQuarantinedReceipt: vi.fn().mockResolvedValue(undefined), releaseQuarantinedReceipt: vi.fn().mockResolvedValue(undefined), intent: vi.fn().mockResolvedValue(undefined), members: vi.fn().mockResolvedValue(undefined), heartbeat: vi.fn().mockResolvedValue(undefined), dirty: vi.fn().mockResolvedValue(undefined), closed: vi.fn().mockResolvedValue(undefined) };
     const driver = { start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined),
         verifyRunning: vi.fn().mockResolvedValue(undefined) };
     const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal, () => "egress", () => 0, () => output);
@@ -119,6 +119,33 @@ describe("journaled automatic audio", () => {
         expect(journal.dirty).not.toHaveBeenCalled();
         expect(journal.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output);
         expect(journal.closed.mock.invocationCallOrder[0]).toBeLessThan(journal.sendQuarantinedReceipt.mock.invocationCallOrder[0]);
+    });
+
+    it("requests release only after the quarantine receipt has succeeded", async () => {
+        const { journal, driver } = setup();
+        const proof = { startedAt: 10, endedAt: 20, participants: [{ subject: "user:a", joinedAt: 10, leftAt: 20, authenticated: true as const }] };
+        const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal,
+            () => "egress", () => 0, () => output, async () => proof, async () => undefined, true, true, true);
+        await wrapped.start(members);
+        await wrapped.stop({ quarantine: true });
+        expect(journal.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output);
+        expect(journal.releaseQuarantinedReceipt).toHaveBeenCalledWith(proof, output);
+        expect(journal.sendQuarantinedReceipt.mock.invocationCallOrder[0]).toBeLessThan(journal.releaseQuarantinedReceipt.mock.invocationCallOrder[0]);
+    });
+
+    it("keeps a recording private if release confirmation fails", async () => {
+        const { journal, driver } = setup();
+        const proof = { startedAt: 10, endedAt: 20, participants: [{ subject: "user:a", joinedAt: 10, leftAt: 20, authenticated: true as const }] };
+        journal.releaseQuarantinedReceipt.mockRejectedValueOnce(new Error("identity_unverified"));
+        const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal,
+                () => "egress", () => 0, () => output, async () => proof, async () => undefined, true, true, true);
+            await wrapped.start(members);
+            await expect(wrapped.stop({ quarantine: true })).resolves.toBeUndefined();
+            expect(journal.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output);
+            expect(journal.releaseQuarantinedReceipt).toHaveBeenCalledWith(proof, output);
+        } finally { quiet.mockRestore(); }
     });
 
     it("keeps the recording dirty and sends no receipt after a failed boundary", async () => {

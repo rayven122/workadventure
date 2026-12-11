@@ -124,20 +124,7 @@ export class AutomaticAudioJournal {
 
     /** Send a completed proof only to the quarantine endpoint. It never grants ACLs. */
     async sendQuarantinedReceipt(proof: QuarantinedAudioProof, output: { sha256: string; key: string; bytes: number }): Promise<void> {
-        const at = this.now();
-        if (this.state !== "closed" || this.tainted || !this.roomHash || !this.egressId || output.key !== audioTargetKey(this.recordingId) ||
-            !/^[a-f0-9]{64}$/.test(output.sha256) || !Number.isSafeInteger(output.bytes) || output.bytes <= 0 ||
-            !Number.isSafeInteger(proof.startedAt) || !Number.isSafeInteger(proof.endedAt) || proof.startedAt <= 0 ||
-            proof.endedAt <= proof.startedAt || proof.endedAt > at || proof.participants.length < 1 || proof.participants.length > 50 ||
-            proof.participants.some((p) => !/^user:[A-Za-z0-9_.:@+-]{1,195}$/.test(p.subject) || p.authenticated !== true ||
-                !Number.isSafeInteger(p.joinedAt) || !Number.isSafeInteger(p.leftAt) || p.joinedAt < proof.startedAt ||
-                p.leftAt > proof.endedAt || p.joinedAt >= p.leftAt)) throw new Error("audio_receipt_invalid");
-        const token = await new SignJWT({ version: 2, recordingId: this.recordingId, spaceId: this.spaceId,
-            egressId: this.egressId, roomHash: this.roomHash, contentSha256: output.sha256, startsAt: proof.startedAt,
-            endsAt: proof.endedAt, participants: proof.participants, membershipComplete: true, stoppedCleanly: true })
-            .setProtectedHeader({ alg: "HS256" }).setIssuer("rayven-workadventure-recording")
-            .setAudience("rayven-meetings-workadventure").setJti(randomUUID()).setIssuedAt(at).setExpirationTime(at + 60)
-            .sign(new TextEncoder().encode(this.signingKey));
+        const token = await this.createReceipt(proof, output);
         const response = await this.request(new URL("/v2/workadventure/receipts", this.endpoint), {
             method: "POST", headers: { "content-type": "text/plain",
                 ...(this.access ? { "CF-Access-Client-Id": this.access.clientId, "CF-Access-Client-Secret": this.access.clientSecret } : {}),
@@ -146,6 +133,40 @@ export class AutomaticAudioJournal {
         if (response.status !== 202) throw new Error("audio_receipt_unconfirmed");
         const ack: unknown = await response.json();
         if (!ack || typeof ack !== "object" || !("status" in ack) || ack.status !== "quarantined") throw new Error("audio_receipt_unconfirmed");
+    }
+
+    /**
+     * Requests ACL publication only after the same signed receipt has been
+     * quarantined. The ledger independently verifies Access identity and the
+     * active ATS directory; a failure leaves the recording private.
+     */
+    async releaseQuarantinedReceipt(proof: QuarantinedAudioProof, output: { sha256: string; key: string; bytes: number }): Promise<void> {
+        const token = await this.createReceipt(proof, output);
+        const response = await this.request(new URL("/v2/workadventure/release", this.endpoint), {
+            method: "POST", headers: { "content-type": "text/plain",
+                ...(this.access ? { "CF-Access-Client-Id": this.access.clientId, "CF-Access-Client-Secret": this.access.clientSecret } : {}),
+            }, body: token, redirect: "error", signal: AbortSignal.timeout(10_000),
+        });
+        if (!response.ok) throw new Error("audio_release_unconfirmed");
+        const ack: unknown = await response.json();
+        if (!ack || typeof ack !== "object" || !("status" in ack) || ack.status !== "released") throw new Error("audio_release_unconfirmed");
+    }
+
+    private async createReceipt(proof: QuarantinedAudioProof, output: { sha256: string; key: string; bytes: number }): Promise<string> {
+        const at = this.now();
+        if (this.state !== "closed" || this.tainted || !this.roomHash || !this.egressId || output.key !== audioTargetKey(this.recordingId) ||
+            !/^[a-f0-9]{64}$/.test(output.sha256) || !Number.isSafeInteger(output.bytes) || output.bytes <= 0 ||
+            !Number.isSafeInteger(proof.startedAt) || !Number.isSafeInteger(proof.endedAt) || proof.startedAt <= 0 ||
+            proof.endedAt <= proof.startedAt || proof.endedAt > at || proof.participants.length < 1 || proof.participants.length > 50 ||
+            proof.participants.some((p) => !/^user:[A-Za-z0-9_.:@+-]{1,195}$/.test(p.subject) || p.authenticated !== true ||
+                !Number.isSafeInteger(p.joinedAt) || !Number.isSafeInteger(p.leftAt) || p.joinedAt < proof.startedAt ||
+                p.leftAt > proof.endedAt || p.joinedAt >= p.leftAt)) throw new Error("audio_receipt_invalid");
+        return new SignJWT({ version: 2, recordingId: this.recordingId, spaceId: this.spaceId,
+            egressId: this.egressId, roomHash: this.roomHash, contentSha256: output.sha256, startsAt: proof.startedAt,
+            endsAt: proof.endedAt, participants: proof.participants, membershipComplete: true, stoppedCleanly: true })
+            .setProtectedHeader({ alg: "HS256" }).setIssuer("rayven-workadventure-recording")
+            .setAudience("rayven-meetings-workadventure").setJti(randomUUID()).setIssuedAt(at).setExpirationTime(at + 60)
+            .sign(new TextEncoder().encode(this.signingKey));
     }
 
     private enqueue(action: () => Promise<void>): Promise<void> {

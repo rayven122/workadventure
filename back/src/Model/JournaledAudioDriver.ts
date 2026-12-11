@@ -26,6 +26,7 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         private readonly observeStartedBoundary?: (participants: readonly AudioParticipant[]) => Promise<void>,
         private readonly captureDuringStop = false,
         private readonly allowQuarantinedReceipt = false,
+        private readonly allowRelease = false,
     ) {}
 
     async start(participants: readonly AudioParticipant[]): Promise<void> {
@@ -145,8 +146,13 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             const output = this.getTransferred();
             if (!output) throw new Error("audio_transfer_unavailable");
             await journal.closed(egressId, output);
-            // The receipt endpoint itself only quarantines; ACL remains closed.
+            // Receipt acceptance alone remains private. Publication independently
+            // checks Access identity and the active ATS directory.
             if (eligible && proof && !this.evidencePoisoned) await journal.sendQuarantinedReceipt(proof, output);
+            if (eligible && proof && !this.evidencePoisoned && this.allowRelease) {
+                try { await journal.releaseQuarantinedReceipt(proof, output); }
+                catch { console.error("automatic_audio_release_pending"); }
+            }
             this.current = undefined;
         } catch (error) {
             this.failed = true;

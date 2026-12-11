@@ -81,6 +81,30 @@ describe("automatic audio journal", () => {
         expect(last?.payload).toMatchObject({ membershipComplete: true, stoppedCleanly: true, contentSha256: output.sha256, egressId: "EG_123" });
     });
 
+    it("reuses the signed proof for a release request only after quarantine", async () => {
+        const requests: { url: string; payload: Record<string, unknown> }[] = [];
+        const request = vi.fn<typeof fetch>(async (url, init) => {
+            const { payload } = await jwtVerify(String(init?.body), new TextEncoder().encode(key), {
+                algorithms: ["HS256"], issuer: "rayven-workadventure-recording", audience: "rayven-meetings-workadventure", currentDate: new Date(now * 1000),
+            });
+            requests.push({ url: String(url), payload });
+            if (String(url).endsWith("/receipts")) return Response.json({ status: "quarantined" }, { status: 202 });
+            if (String(url).endsWith("/release")) return Response.json({ status: "released" });
+            return Response.json({ recordingId: payload.recordingId, sequence: payload.sequence, status: payload.kind === "closed" ? "closed" : "recording" });
+        });
+        const journal = new AutomaticAudioJournal("https://mtg.example/", key, "room", request, () => now);
+        await journal.intent(members);
+        const room = "rayven-recording-12345678-1234-4123-8123-123456789abc";
+        await journal.room(room); await journal.started(room, "EG_123");
+        const output = { sha256: "a".repeat(64), key: audioTargetKey(journal.recordingId), bytes: 5 };
+        const proof = { startedAt: now - 10, endedAt: now - 1, participants: [{ subject: "user:one", joinedAt: now - 10, leftAt: now - 1, authenticated: true as const }] };
+        await journal.closed("EG_123", output);
+        await journal.sendQuarantinedReceipt(proof, output);
+        await journal.releaseQuarantinedReceipt(proof, output);
+        expect(requests.at(-1)?.url).toBe("https://mtg.example/v2/workadventure/release");
+        expect(requests.at(-1)?.payload).toMatchObject({ membershipComplete: true, stoppedCleanly: true, contentSha256: output.sha256 });
+    });
+
     it("never signs a completed receipt after a dirty transition", async () => {
         const request = vi.fn<typeof fetch>(async (_url, init) => {
             const { payload } = await jwtVerify(String(init?.body), new TextEncoder().encode(key), {

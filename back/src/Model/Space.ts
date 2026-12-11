@@ -155,6 +155,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                         process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" && process.env.RAYVEN_AUTO_AUDIO_HISTORY_DURING_STOP === "true",
                         process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" && process.env.RAYVEN_AUTO_AUDIO_HISTORY_DURING_STOP === "true" &&
                             process.env.RAYVEN_AUTO_AUDIO_RECEIPT_ENABLED === "true",
+                        process.env.RAYVEN_AUTO_AUDIO_RELEASE_ENABLED === "true",
                     )),
                 };
             },
