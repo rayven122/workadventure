@@ -111,6 +111,17 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                         () => driver.getEgressId(),
                         () => this.audioMembershipRevision,
                         () => driver.getTransferred(),
+                        process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" ? async () => {
+                            const revision = this.audioMembershipRevision;
+                            const watchers = [...this.users.keys()];
+                            if (watchers.length === 0) throw new Error("membership_shadow_sources_missing");
+                            await Promise.all(watchers.map((watcher) => watcher.requestShadowBarrier(this.name)));
+                            if (revision !== this.audioMembershipRevision || watchers.length !== this.users.size ||
+                                watchers.some((watcher) => !this.users.has(watcher))) {
+                                throw new Error("membership_shadow_topology_changed");
+                            }
+                            // This deliberately never clears the journal's dirty state.
+                        } : undefined,
                     )),
                 };
             },

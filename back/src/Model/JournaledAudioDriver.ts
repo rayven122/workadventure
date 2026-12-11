@@ -19,6 +19,7 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         private readonly getEgressId: () => string | undefined,
         private readonly membershipRevision: () => number = () => 0,
         private readonly getTransferred: () => { sha256: string; key: string; bytes: number } | undefined = () => undefined,
+        private readonly observeStoppedBoundary?: () => Promise<void>,
     ) {}
 
     async start(participants: readonly AudioParticipant[]): Promise<void> {
@@ -98,6 +99,10 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             // Stop even if journaling failed; never leave recording running just
             // because the audit service is unavailable.
             await this.driver.stop(options);
+            if (this.observeStoppedBoundary) {
+                try { await this.observeStoppedBoundary(); }
+                catch { console.error("automatic_audio_shadow_boundary_unproven"); }
+            }
             if (journalFailed) throw new Error("audio_journal_unresolved");
             const output = this.getTransferred();
             if (!output) throw new Error("audio_transfer_unavailable");
