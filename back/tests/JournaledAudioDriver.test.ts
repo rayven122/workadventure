@@ -6,7 +6,7 @@ const members = [{ spaceUserId: "a", subject: "user:a", email: "a@example.test" 
 const output = { sha256: "a".repeat(64), key: "audio/test.m4a", bytes: 5 };
 
 function setup() {
-    const journal = { intent: vi.fn().mockResolvedValue(undefined), heartbeat: vi.fn().mockResolvedValue(undefined), dirty: vi.fn().mockResolvedValue(undefined), closed: vi.fn().mockResolvedValue(undefined) };
+    const journal = { intent: vi.fn().mockResolvedValue(undefined), members: vi.fn().mockResolvedValue(undefined), heartbeat: vi.fn().mockResolvedValue(undefined), dirty: vi.fn().mockResolvedValue(undefined), closed: vi.fn().mockResolvedValue(undefined) };
     const driver = { start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined),
         verifyRunning: vi.fn().mockResolvedValue(undefined) };
     const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal, () => "egress", () => 0, () => output);
@@ -77,6 +77,18 @@ describe("journaled automatic audio", () => {
         expect(begin.mock.invocationCallOrder[0]).toBeLessThan(driver.start.mock.invocationCallOrder[0]);
         expect(driver.stop.mock.invocationCallOrder[0]).toBeLessThan(end.mock.invocationCallOrder[0]);
         expect(journal.dirty).toHaveBeenCalledOnce();
+    });
+
+    it("journals changed membership before stopping and does not duplicate snapshots", async () => {
+        const { journal, wrapped } = setup();
+        await wrapped.start(members);
+        wrapped.observeMembers(members, 100);
+        expect(journal.members).not.toHaveBeenCalled();
+        wrapped.observeMembers([members[1]], 101);
+        await wrapped.stop({ quarantine: true });
+        expect(journal.members).toHaveBeenCalledOnce();
+        expect(journal.members).toHaveBeenCalledWith([members[1]], 101);
+        expect(journal.members.mock.invocationCallOrder[0]).toBeLessThan(journal.dirty.mock.invocationCallOrder[0]);
     });
 
     it("does not start or retry when the intent response is ambiguous", async () => {

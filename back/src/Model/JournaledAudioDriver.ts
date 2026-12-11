@@ -12,6 +12,7 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
     private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
     private heartbeatPending = false;
     private stopPromise: Promise<void> | undefined;
+    private lastMembers = "";
 
     constructor(
         private readonly driver: AudioLifecycleDriver,
@@ -36,6 +37,7 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             throw error;
         }
         this.current = journal;
+        this.lastMembers = this.membersKey(participants);
         if (this.membershipRevision() !== revision) {
             this.failed = true;
             try { await journal.dirty(); } catch { /* leave intent for reconciliation */ }
@@ -77,6 +79,25 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             }).finally(() => { this.heartbeatPending = false; });
         }, 30_000);
         this.heartbeatTimer.unref();
+    }
+
+    /** Queue membership evidence before reconciliation can request a stop. */
+    observeMembers(participants: readonly AudioParticipant[], observedAt: number): void {
+        const journal = this.current;
+        if (!journal || this.failed || this.stopPromise) return;
+        const key = this.membersKey(participants);
+        if (key === this.lastMembers) return;
+        this.lastMembers = key;
+        void journal.members(participants, observedAt).catch(() => {
+            // The journal poisons itself on ambiguous writes. stop() will still
+            // stop Egress and retain dirty/quarantined state.
+            console.error("automatic_audio_members_journal_unproven");
+        });
+    }
+
+    private membersKey(participants: readonly AudioParticipant[]): string {
+        return JSON.stringify(participants.map((member) => ({ id: member.spaceUserId, subject: member.subject, email: member.email ?? "" }))
+            .sort((a, b) => a.id.localeCompare(b.id)));
     }
 
     async stop(options: { quarantine: true }): Promise<void> {

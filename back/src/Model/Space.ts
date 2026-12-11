@@ -102,6 +102,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                     transfer,
                 );
                 let shadowHistory: RecordingMembershipHistory | undefined;
+                let journaledDriver: JournaledAudioDriver | undefined;
                 let shadowStart: { revision: number; watchers: SpacesWatcher[]; cursors: { generation: string; next: number }[] } | undefined;
                 const captureShadowBoundary = async () => {
                     const revision = this.audioMembershipRevision;
@@ -115,10 +116,12 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                 return {
                     authenticatedSubject,
                     observeMembers: process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" ? (members) => {
-                        shadowHistory?.observe(Math.floor(Date.now() / 1000), members);
+                        const observedAt = Math.floor(Date.now() / 1000);
+                        try { shadowHistory?.observe(observedAt, members); }
+                        finally { journaledDriver?.observeMembers(members, observedAt); }
                     } : undefined,
                     authenticatedEmail: (id: string) => this.getUser(id) ? this.authenticatedEmails.get(id) : undefined,
-                    lifecycle: new AutomaticAudioLifecycle(new JournaledAudioDriver(
+                    lifecycle: new AutomaticAudioLifecycle(journaledDriver = new JournaledAudioDriver(
                         driver,
                         () => new AutomaticAudioJournal(journalUrl ?? "", journalKey ?? "", this.name, fetch, undefined, {
                             clientId: journalClientId ?? "", clientSecret: journalClientSecret ?? "",

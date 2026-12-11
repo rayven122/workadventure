@@ -39,6 +39,24 @@ describe("automatic audio journal", () => {
         expect(events[5].sha256).toBe("a".repeat(64));
     });
 
+    it("signs a sequenced membership change, including an empty final snapshot", async () => {
+        const events: Record<string, unknown>[] = [];
+        const request = vi.fn<typeof fetch>(async (_url, init) => {
+            const { payload } = await jwtVerify(String(init?.body), new TextEncoder().encode(key), {
+                algorithms: ["HS256"], issuer: "rayven-workadventure-recording", audience: "rayven-meetings-workadventure", currentDate: new Date(now * 1000),
+            });
+            events.push(payload);
+            return Response.json({ recordingId: payload.recordingId, sequence: payload.sequence, status: "recording" });
+        });
+        const journal = new AutomaticAudioJournal("https://mtg.example/", key, "room", request, () => now);
+        await journal.intent(members);
+        await journal.members([members[1]], now - 1);
+        await journal.members([], now);
+        expect(events.map((event) => event.sequence)).toEqual([0, 1, 2]);
+        expect(events[1]).toMatchObject({ kind: "members", observedAt: now - 1, participants: [{ subject: "user:two", email: "two@example.test" }] });
+        expect(events[2]).toMatchObject({ kind: "members", observedAt: now, participants: [] });
+    });
+
     it("fails closed on ambiguous acknowledgement and prevents later transitions", async () => {
         const request = vi.fn<typeof fetch>(async () => Response.json({ recordingId: "other", sequence: 0, status: "recording" }));
         const journal = new AutomaticAudioJournal("https://mtg.example/", key, "room", request, () => now);
