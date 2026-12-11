@@ -16,6 +16,33 @@ vi.mock("../../src/pusher/enums/EnvironmentVariable", () => import("./mocks/push
 //TODO : see if there are not too many repetitions in the tests
 const flushPromises = () => new Promise(setImmediate);
 describe("SpaceToBackForwarder", () => {
+    it("assigns consecutive shadow cursors and changes generation on reconnect", async () => {
+        vi.stubEnv("RAYVEN_RECORDING_EVIDENCE_SHADOW", "true");
+        try {
+            const write1 = vi.fn();
+            const write2 = vi.fn();
+            const first = mock<BackSpaceConnection>({ write: write1, closed: false });
+            const second = mock<BackSpaceConnection>({ write: write2, closed: false });
+            const space = { name: "room", spaceStreamToBackPromise: Promise.resolve(first) } as unknown as Space;
+            const forwarder = new SpaceToBackForwarder(space, eventProcessor, undefined, () => true);
+            const event = { $case: "syncSpaceUsersMessage" as const, syncSpaceUsersMessage: { spaceName: "room", users: [] } };
+            forwarder.forwardMessageToSpaceBack(event);
+            forwarder.forwardMessageToSpaceBack(event);
+            await flushPromises();
+            const one = write1.mock.calls[0]?.[0].recordingMembershipCursor;
+            const two = write1.mock.calls[1]?.[0].recordingMembershipCursor;
+            expect(one).toMatchObject({ spaceName: "room", sequence: 0 });
+            expect(two).toMatchObject({ spaceName: "room", generation: one.generation, sequence: 1 });
+            space.spaceStreamToBackPromise = Promise.resolve(second);
+            forwarder.forwardMessageToSpaceBack(event);
+            await flushPromises();
+            const reconnected = write2.mock.calls[0]?.[0].recordingMembershipCursor;
+            expect(reconnected).toMatchObject({ spaceName: "room", sequence: 0 });
+            expect(reconnected.generation).not.toBe(one.generation);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
     it("rejects client-supplied recording invitations and disconnects", () => {
         const space = mock<Space>({ users: new Map() });
         const forwarder = new SpaceToBackForwarder(space, eventProcessor);

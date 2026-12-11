@@ -1683,7 +1683,16 @@ message ExternalModuleMessage {
 /********************************************************************************
  * Start Spaces messages
  ********************************************************************************/
+// Shadow-only cursor. It never grants recording or ledger access. A new
+// generation is required after a stream reconnect; missing fields are untrusted.
+message RecordingMembershipCursor {
+  string spaceName = 1;
+  string generation = 2;
+  uint64 sequence = 3;
+}
+
 message PusherToBackSpaceMessage{
+  optional RecordingMembershipCursor recordingMembershipCursor = 30;
   oneof message {
     JoinSpaceMessage joinSpaceMessage = 1;
     LeaveSpaceMessage leaveSpaceMessage = 2;

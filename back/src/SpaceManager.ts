@@ -17,6 +17,7 @@ import type { Empty } from "@workadventure/messages/src/ts-proto-generated/googl
 import * as Sentry from "@sentry/node";
 import { socketManager } from "./Services/SocketManager";
 import { SpacesWatcher } from "./Model/SpacesWatcher";
+import { RecordingMembershipShadow } from "./Model/RecordingMembershipShadow";
 import { LivekitWebhookError } from "./Model/Services/LivekitService";
 
 export type SpaceSocket = ServerDuplexStream<PusherToBackSpaceMessage, BackToPusherSpaceMessage>;
@@ -28,6 +29,7 @@ const spaceManager = {
         debug("watchSpace => called");
         const pusherUuid = uuid();
         const pusher = new SpacesWatcher(pusherUuid, call);
+        const membershipShadow = new RecordingMembershipShadow();
 
         call.on("data", (message: PusherToBackSpaceMessage) => {
             try {
@@ -37,6 +39,22 @@ const spaceManager = {
                     return;
                 }
 
+                // Shadow-only protocol diagnostics. Never use this as ACL evidence:
+                // the producer barrier and recording boundary are not connected.
+                if (process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true") {
+                    const data = message.message;
+                    let evidenceSpace: string | undefined;
+                    if (data.$case === "leaveSpaceMessage") evidenceSpace = data.leaveSpaceMessage.spaceName;
+                    else if (data.$case === "updateSpaceUserMessage") evidenceSpace = data.updateSpaceUserMessage.spaceName;
+                    else if (data.$case === "syncSpaceUsersMessage") evidenceSpace = data.syncSpaceUsersMessage.spaceName;
+                    else if (data.$case === "spaceQueryMessage" &&
+                        (data.spaceQueryMessage.query?.$case === "addSpaceUserQuery" || data.spaceQueryMessage.query?.$case === "removeSpaceUserQuery")) {
+                        evidenceSpace = data.spaceQueryMessage.spaceName;
+                    }
+                    if (evidenceSpace && !membershipShadow.observe(evidenceSpace, message.recordingMembershipCursor)) {
+                        console.error("recording_membership_shadow_invalid");
+                    }
+                }
                 switch (message.message.$case) {
                     case "joinSpaceMessage": {
                         socketManager.handleJoinSpaceMessage(pusher, message.message.joinSpaceMessage);
