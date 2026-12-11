@@ -6,7 +6,7 @@ const members = [{ spaceUserId: "a", subject: "user:a", email: "a@example.test" 
 const output = { sha256: "a".repeat(64), key: "audio/test.m4a", bytes: 5 };
 
 function setup() {
-    const journal = { intent: vi.fn().mockResolvedValue(undefined), members: vi.fn().mockResolvedValue(undefined), heartbeat: vi.fn().mockResolvedValue(undefined), dirty: vi.fn().mockResolvedValue(undefined), closed: vi.fn().mockResolvedValue(undefined) };
+    const journal = { sendQuarantinedReceipt: vi.fn().mockResolvedValue(undefined), intent: vi.fn().mockResolvedValue(undefined), members: vi.fn().mockResolvedValue(undefined), heartbeat: vi.fn().mockResolvedValue(undefined), dirty: vi.fn().mockResolvedValue(undefined), closed: vi.fn().mockResolvedValue(undefined) };
     const driver = { start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined),
         verifyRunning: vi.fn().mockResolvedValue(undefined) };
     const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal, () => "egress", () => 0, () => output);
@@ -107,6 +107,31 @@ describe("journaled automatic audio", () => {
         await stopping;
         expect(journal.members.mock.invocationCallOrder[0]).toBeLessThan(journal.dirty.mock.invocationCallOrder[0]);
         expect(journal.dirty).toHaveBeenCalledOnce();
+    });
+
+    it("only sends a quarantine receipt when the complete boundary proof succeeds", async () => {
+        const { journal, driver } = setup();
+        const proof = { startedAt: 10, endedAt: 20, participants: [{ subject: "user:a", joinedAt: 10, leftAt: 20, authenticated: true as const }] };
+        const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal,
+            () => "egress", () => 0, () => output, async () => proof, async () => undefined, true, true);
+        await wrapped.start(members);
+        await wrapped.stop({ quarantine: true });
+        expect(journal.dirty).not.toHaveBeenCalled();
+        expect(journal.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output);
+        expect(journal.closed.mock.invocationCallOrder[0]).toBeLessThan(journal.sendQuarantinedReceipt.mock.invocationCallOrder[0]);
+    });
+
+    it("keeps the recording dirty and sends no receipt after a failed boundary", async () => {
+        const { journal, driver } = setup();
+        const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal,
+                () => "egress", () => 0, () => output, async () => { throw new Error("gap"); }, async () => undefined, true, true);
+            await wrapped.start(members);
+            await wrapped.stop({ quarantine: true });
+            expect(journal.dirty).toHaveBeenCalledOnce();
+            expect(journal.sendQuarantinedReceipt).not.toHaveBeenCalled();
+        } finally { quiet.mockRestore(); }
     });
 
     it("does not start or retry when the intent response is ambiguous", async () => {

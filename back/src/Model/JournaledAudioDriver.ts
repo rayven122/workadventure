@@ -1,5 +1,5 @@
 import type { AudioLifecycleDriver, AudioParticipant } from "./AutomaticAudioLifecycle";
-import { AutomaticAudioJournal } from "./AutomaticAudioJournal";
+import { AutomaticAudioJournal, type QuarantinedAudioProof } from "./AutomaticAudioJournal";
 
 /**
  * Coordinates recording with a durable quarantine journal. The journal is not
@@ -14,6 +14,7 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
     private stopPromise: Promise<void> | undefined;
     private lastMembers = "";
     private egressStopped = false;
+    private evidencePoisoned = false;
 
     constructor(
         private readonly driver: AudioLifecycleDriver,
@@ -21,9 +22,10 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         private readonly getEgressId: () => string | undefined,
         private readonly membershipRevision: () => number = () => 0,
         private readonly getTransferred: () => { sha256: string; key: string; bytes: number } | undefined = () => undefined,
-        private readonly observeStoppedBoundary?: () => Promise<void>,
+        private readonly observeStoppedBoundary?: () => Promise<QuarantinedAudioProof | void>,
         private readonly observeStartedBoundary?: (participants: readonly AudioParticipant[]) => Promise<void>,
         private readonly captureDuringStop = false,
+        private readonly allowQuarantinedReceipt = false,
     ) {}
 
     async start(participants: readonly AudioParticipant[]): Promise<void> {
@@ -40,6 +42,7 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         }
         this.current = journal;
         this.egressStopped = false;
+        this.evidencePoisoned = false;
         this.lastMembers = this.membersKey(participants);
         if (this.membershipRevision() !== revision) {
             this.failed = true;
@@ -48,7 +51,7 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         }
         if (this.observeStartedBoundary) {
             try { await this.observeStartedBoundary(participants); }
-            catch { console.error("automatic_audio_shadow_start_unproven"); }
+            catch { this.evidencePoisoned = true; console.error("automatic_audio_shadow_start_unproven"); }
         }
         try {
             await this.driver.start(participants, journal.recordingId, {
@@ -65,6 +68,7 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         if (this.membershipRevision() !== revision) {
             // A mutation happened while Egress was starting. Stop regardless
             // of audit outcome; this segment can never establish membership.
+            this.evidencePoisoned = true;
             try { await this.stop({ quarantine: true }); } finally { this.failed = true; }
             throw new Error("audio_membership_changed_during_start");
         }
@@ -94,9 +98,12 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         void journal.members(participants, observedAt).catch(() => {
             // The journal poisons itself on ambiguous writes. stop() will still
             // stop Egress and retain dirty/quarantined state.
+            this.evidencePoisoned = true;
             console.error("automatic_audio_members_journal_unproven");
         });
     }
+
+    invalidateEvidence(): void { this.evidencePoisoned = true; }
 
     private membersKey(participants: readonly AudioParticipant[]): string {
         return JSON.stringify(participants.map((member) => ({ id: member.spaceUserId, subject: member.subject, email: member.email ?? "" }))
@@ -125,19 +132,21 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             // because the audit service is unavailable.
             await this.driver.stop({ ...options, onStopped: () => { this.egressStopped = true; } });
             this.egressStopped = true;
+            let proof: QuarantinedAudioProof | void = undefined;
             if (this.observeStoppedBoundary) {
-                try { await this.observeStoppedBoundary(); }
-                catch { console.error("automatic_audio_shadow_boundary_unproven"); }
+                try { proof = await this.observeStoppedBoundary(); }
+                catch { this.evidencePoisoned = true; console.error("automatic_audio_shadow_boundary_unproven"); }
             }
-            // The shadow history is never a publication proof. Even when the
-            // snapshot stream is complete, this draft always remains dirty.
-            if (this.captureDuringStop) {
+            const eligible = this.allowQuarantinedReceipt && this.captureDuringStop && !this.evidencePoisoned && Boolean(proof);
+            if (this.captureDuringStop && !eligible) {
                 try { await journal.dirty(); } catch { journalFailed = true; }
             }
             if (journalFailed) throw new Error("audio_journal_unresolved");
             const output = this.getTransferred();
             if (!output) throw new Error("audio_transfer_unavailable");
             await journal.closed(egressId, output);
+            // The receipt endpoint itself only quarantines; ACL remains closed.
+            if (eligible && proof && !this.evidencePoisoned) await journal.sendQuarantinedReceipt(proof, output);
             this.current = undefined;
         } catch (error) {
             this.failed = true;

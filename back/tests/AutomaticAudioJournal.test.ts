@@ -57,6 +57,49 @@ describe("automatic audio journal", () => {
         expect(events[2]).toMatchObject({ kind: "members", observedAt: now, participants: [] });
     });
 
+    it("sends a completed receipt only to quarantine after a clean close", async () => {
+        const requests: { url: string; payload: Record<string, unknown> }[] = [];
+        const request = vi.fn<typeof fetch>(async (url, init) => {
+            const { payload } = await jwtVerify(String(init?.body), new TextEncoder().encode(key), {
+                algorithms: ["HS256"], issuer: "rayven-workadventure-recording", audience: "rayven-meetings-workadventure", currentDate: new Date(now * 1000),
+            });
+            requests.push({ url: String(url), payload });
+            if (String(url).endsWith("/receipts")) return Response.json({ status: "quarantined" }, { status: 202 });
+            return Response.json({ recordingId: payload.recordingId, sequence: payload.sequence, status: payload.kind === "closed" ? "closed" : "recording" });
+        });
+        const journal = new AutomaticAudioJournal("https://mtg.example/", key, "room", request, () => now);
+        await journal.intent(members);
+        const room = "rayven-recording-12345678-1234-4123-8123-123456789abc";
+        await journal.room(room);
+        await journal.started(room, "EG_123");
+        const output = { sha256: "a".repeat(64), key: audioTargetKey(journal.recordingId), bytes: 5 };
+        await journal.closed("EG_123", output);
+        await journal.sendQuarantinedReceipt({ startedAt: now - 10, endedAt: now - 1,
+            participants: [{ subject: "user:one", joinedAt: now - 10, leftAt: now - 1, authenticated: true }] }, output);
+        const last = requests.at(-1);
+        expect(last?.url).toBe("https://mtg.example/v2/workadventure/receipts");
+        expect(last?.payload).toMatchObject({ membershipComplete: true, stoppedCleanly: true, contentSha256: output.sha256, egressId: "EG_123" });
+    });
+
+    it("never signs a completed receipt after a dirty transition", async () => {
+        const request = vi.fn<typeof fetch>(async (_url, init) => {
+            const { payload } = await jwtVerify(String(init?.body), new TextEncoder().encode(key), {
+                algorithms: ["HS256"], issuer: "rayven-workadventure-recording", audience: "rayven-meetings-workadventure", currentDate: new Date(now * 1000),
+            });
+            return Response.json({ recordingId: payload.recordingId, sequence: payload.sequence,
+                status: payload.kind === "dirty" || payload.kind === "closed" ? "dirty" : "recording" });
+        });
+        const journal = new AutomaticAudioJournal("https://mtg.example/", key, "room", request, () => now);
+        await journal.intent(members);
+        const room = "rayven-recording-12345678-1234-4123-8123-123456789abc";
+        await journal.room(room); await journal.started(room, "EG_123"); await journal.dirty();
+        const output = { sha256: "a".repeat(64), key: audioTargetKey(journal.recordingId), bytes: 5 };
+        await journal.closed("EG_123", output);
+        await expect(journal.sendQuarantinedReceipt({ startedAt: now - 10, endedAt: now - 1,
+            participants: [{ subject: "user:one", joinedAt: now - 10, leftAt: now - 1, authenticated: true }] }, output)).rejects.toThrow("audio_receipt_invalid");
+        expect(request).toHaveBeenCalledTimes(5);
+    });
+
     it("fails closed on ambiguous acknowledgement and prevents later transitions", async () => {
         const request = vi.fn<typeof fetch>(async () => Response.json({ recordingId: "other", sequence: 0, status: "recording" }));
         const journal = new AutomaticAudioJournal("https://mtg.example/", key, "room", request, () => now);

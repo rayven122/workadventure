@@ -120,6 +120,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                     observeMembers: process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" ? (members) => {
                         const observedAt = Math.floor(Date.now() / 1000);
                         try { shadowHistory?.observe(observedAt, members); }
+                        catch (error) { journaledDriver?.invalidateEvidence(); throw error; }
                         finally { journaledDriver?.observeMembers(members, observedAt); }
                     } : undefined,
                     authenticatedEmail: (id: string) => this.getUser(id) ? this.authenticatedEmails.get(id) : undefined,
@@ -141,8 +142,9 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                             }
                             const artifact = driver.getFinalArtifact();
                             if (!artifact) throw new Error("membership_shadow_artifact_missing");
-                            // Build intervals for diagnostic verification only; no ACL or receipt is issued.
-                            shadowHistory.finish(artifact.startedAt, artifact.endedAt);
+                            const intervals = shadowHistory.finish(artifact.startedAt, artifact.endedAt);
+                            return { startedAt: artifact.startedAt, endedAt: artifact.endedAt,
+                                participants: intervals.map(({ subject, joinedAt, leftAt }) => ({ subject, joinedAt, leftAt, authenticated: true as const })) };
                         } : undefined,
                         process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" ? async (participants) => {
                             shadowStart = undefined;
@@ -151,6 +153,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                             shadowHistory = new RecordingMembershipHistory(Math.floor(Date.now() / 1000), participants);
                         } : undefined,
                         process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" && process.env.RAYVEN_AUTO_AUDIO_HISTORY_DURING_STOP === "true",
+                        process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" && process.env.RAYVEN_AUTO_AUDIO_HISTORY_DURING_STOP === "true" &&
+                            process.env.RAYVEN_AUTO_AUDIO_RECEIPT_ENABLED === "true",
                     )),
                 };
             },

@@ -5,6 +5,11 @@ import { audioTargetKey } from "./AutomaticAudioArtifact";
 
 type JournalKind = "intent" | "members" | "room" | "started" | "heartbeat" | "dirty" | "closed";
 type JournalState = "new" | "recording" | "dirty" | "closed" | "failed";
+export type QuarantinedAudioProof = {
+    startedAt: number;
+    endedAt: number;
+    participants: { subject: string; joinedAt: number; leftAt: number; authenticated: true }[];
+};
 
 /**
  * Durable remote audit for a single quarantined recording. An acknowledgement
@@ -17,6 +22,7 @@ export class AutomaticAudioJournal {
     private readonly spaceId: string;
     private readonly endpoint: URL;
     private state: JournalState = "new";
+    private tainted = false;
     private sequence = 0;
     private membersCount = 0;
     private roomHash: string | undefined;
@@ -74,6 +80,7 @@ export class AutomaticAudioJournal {
         return this.enqueue(async () => {
             if (this.state !== "recording") throw new Error("audio_journal_state_invalid");
             await this.post("dirty", {});
+            this.tainted = true;
             this.state = "dirty";
         });
     }
@@ -113,6 +120,32 @@ export class AutomaticAudioJournal {
             await this.post("closed", { egressId, sha256: output.sha256, audioKey: output.key, bytes: output.bytes });
             this.state = "closed";
         });
+    }
+
+    /** Send a completed proof only to the quarantine endpoint. It never grants ACLs. */
+    async sendQuarantinedReceipt(proof: QuarantinedAudioProof, output: { sha256: string; key: string; bytes: number }): Promise<void> {
+        const at = this.now();
+        if (this.state !== "closed" || this.tainted || !this.roomHash || !this.egressId || output.key !== audioTargetKey(this.recordingId) ||
+            !/^[a-f0-9]{64}$/.test(output.sha256) || !Number.isSafeInteger(output.bytes) || output.bytes <= 0 ||
+            !Number.isSafeInteger(proof.startedAt) || !Number.isSafeInteger(proof.endedAt) || proof.startedAt <= 0 ||
+            proof.endedAt <= proof.startedAt || proof.endedAt > at || proof.participants.length < 1 || proof.participants.length > 50 ||
+            proof.participants.some((p) => !/^user:[A-Za-z0-9_.:@+-]{1,195}$/.test(p.subject) || p.authenticated !== true ||
+                !Number.isSafeInteger(p.joinedAt) || !Number.isSafeInteger(p.leftAt) || p.joinedAt < proof.startedAt ||
+                p.leftAt > proof.endedAt || p.joinedAt >= p.leftAt)) throw new Error("audio_receipt_invalid");
+        const token = await new SignJWT({ version: 2, recordingId: this.recordingId, spaceId: this.spaceId,
+            egressId: this.egressId, roomHash: this.roomHash, contentSha256: output.sha256, startsAt: proof.startedAt,
+            endsAt: proof.endedAt, participants: proof.participants, membershipComplete: true, stoppedCleanly: true })
+            .setProtectedHeader({ alg: "HS256" }).setIssuer("rayven-workadventure-recording")
+            .setAudience("rayven-meetings-workadventure").setJti(randomUUID()).setIssuedAt(at).setExpirationTime(at + 60)
+            .sign(new TextEncoder().encode(this.signingKey));
+        const response = await this.request(new URL("/v2/workadventure/receipts", this.endpoint), {
+            method: "POST", headers: { "content-type": "text/plain",
+                ...(this.access ? { "CF-Access-Client-Id": this.access.clientId, "CF-Access-Client-Secret": this.access.clientSecret } : {}),
+            }, body: token, redirect: "error", signal: AbortSignal.timeout(10_000),
+        });
+        if (response.status !== 202) throw new Error("audio_receipt_unconfirmed");
+        const ack: unknown = await response.json();
+        if (!ack || typeof ack !== "object" || !("status" in ack) || ack.status !== "quarantined") throw new Error("audio_receipt_unconfirmed");
     }
 
     private enqueue(action: () => Promise<void>): Promise<void> {
