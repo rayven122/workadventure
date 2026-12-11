@@ -246,7 +246,7 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
                 }
                 const kind = pusherToBackSpaceMessage?.$case;
                 const query = kind === "spaceQueryMessage" ? pusherToBackSpaceMessage.spaceQueryMessage.query?.$case : undefined;
-                const isMembership = kind === "leaveSpaceMessage" ||
+                const isMembership = kind === "recordingEvidenceBarrier" || kind === "leaveSpaceMessage" ||
                     kind === "updateSpaceUserMessage" || kind === "syncSpaceUsersMessage" ||
                     query === "addSpaceUserQuery" || query === "removeSpaceUserQuery";
                 const recordingMembershipCursor = isMembership ? this.recordingCursor(spaceStreamToBack) : undefined;

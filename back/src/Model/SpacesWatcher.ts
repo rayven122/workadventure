@@ -1,4 +1,5 @@
 import type { BackToPusherSpaceMessage } from "@workadventure/messages";
+import { randomUUID } from "node:crypto";
 import * as Sentry from "@sentry/node";
 import Debug from "debug";
 import type { SpaceSocket } from "../SpaceManager";
@@ -13,6 +14,7 @@ const debug = Debug("space");
  */
 export class SpacesWatcher {
     private _spacesWatched: Set<string>;
+    private readonly shadowBarriers = new Map<string, { spaceName: string; resolve(): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
     private pingInterval: NodeJS.Timeout | undefined;
     private pongTimeout: NodeJS.Timeout | undefined;
     public constructor(
@@ -63,6 +65,7 @@ export class SpacesWatcher {
     }
 
     public unwatchSpace(spaceName: string) {
+        this.closeShadowBarriers(spaceName);
         this._spacesWatched.delete(spaceName);
         debug(`SpacesWatcher ${this.id} => unwatch ${spaceName}`);
     }
@@ -71,11 +74,52 @@ export class SpacesWatcher {
         return this._spacesWatched;
     }
 
+    /** Diagnostic only: the response does not authorize a recording. */
+    public requestShadowBarrier(spaceName: string, timeoutMs = 10_000): Promise<void> {
+        if (process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW !== "true" || !this._spacesWatched.has(spaceName)) {
+            return Promise.reject(new Error("membership_shadow_unavailable"));
+        }
+        const barrierId = randomUUID();
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                this.shadowBarriers.delete(barrierId);
+                reject(new Error("membership_shadow_barrier_timeout"));
+            }, timeoutMs);
+            this.shadowBarriers.set(barrierId, { spaceName, resolve, reject, timer });
+            try {
+                this.write({ message: { $case: "recordingEvidenceBarrier", recordingEvidenceBarrier: { spaceName, barrierId } } });
+            } catch {
+                clearTimeout(timer);
+                this.shadowBarriers.delete(barrierId);
+                reject(new Error("membership_shadow_barrier_failed"));
+            }
+        });
+    }
+
+    public acceptShadowBarrier(spaceName: string, barrierId: string, cursorValid: boolean): void {
+        const pending = this.shadowBarriers.get(barrierId);
+        if (!pending || pending.spaceName !== spaceName) return;
+        this.shadowBarriers.delete(barrierId);
+        clearTimeout(pending.timer);
+        if (cursorValid) pending.resolve();
+        else pending.reject(new Error("membership_shadow_barrier_invalid"));
+    }
+
+    public closeShadowBarriers(spaceName?: string): void {
+        for (const [barrierId, pending] of this.shadowBarriers) {
+            if (spaceName !== undefined && pending.spaceName !== spaceName) continue;
+            clearTimeout(pending.timer);
+            this.shadowBarriers.delete(barrierId);
+            pending.reject(new Error("membership_shadow_disconnected"));
+        }
+    }
+
     public write(message: BackToPusherSpaceMessage) {
         this.socket.write(message);
     }
 
     public end() {
+        this.closeShadowBarriers();
         clearInterval(this.pingInterval);
         this.clearPongTimeout();
     }

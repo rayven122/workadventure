@@ -42,6 +42,7 @@ export class SpaceToFrontDispatcher implements SpaceToFrontDispatcherInterface, 
     constructor(
         private readonly _space: Space,
         private readonly eventProcessor: EventProcessor,
+        private readonly evidenceEnabled = () => process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true",
     ) {
         this.strategy = SpaceNotificationStrategyFactory.getStrategy(_space.filterType);
     }
@@ -140,6 +141,16 @@ export class SpaceToFrontDispatcher implements SpaceToFrontDispatcherInterface, 
                     debug("[space] privateEvent received");
                     const privateEvent = message.message.privateEvent;
                     this.sendPrivateEvent(noUndefined(privateEvent));
+                    break;
+                }
+                case "recordingEvidenceBarrier": {
+                    const barrier = message.message.recordingEvidenceBarrier;
+                    if (this.evidenceEnabled() &&
+                        barrier.spaceName === this._space.name && /^[0-9a-f-]{36}$/.test(barrier.barrierId)) {
+                        this._space.forwarder.forwardMessageToSpaceBack({
+                            $case: "recordingEvidenceBarrier", recordingEvidenceBarrier: barrier,
+                        });
+                    }
                     break;
                 }
                 case "spaceAnswerMessage": {

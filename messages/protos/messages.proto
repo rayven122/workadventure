@@ -1708,7 +1708,14 @@ message PusherToBackSpaceMessage{
     AddSpaceUserToNotifyMessage addSpaceUserToNotifyMessage = 19;
     DeleteSpaceUserToNotifyMessage deleteSpaceUserToNotifyMessage = 20;
     BackEventMessage backEvent = 22;
+    RecordingEvidenceBarrier recordingEvidenceBarrier = 23;
   }
+}
+
+// Shadow-only ordered barrier, not a permission or recording receipt.
+message RecordingEvidenceBarrier {
+  string spaceName = 1;
+  string barrierId = 2;
 }
 
 message BackToPusherSpaceMessage{
@@ -1724,6 +1731,7 @@ message BackToPusherSpaceMessage{
     PrivateEventBackToPusher privateEvent = 14;
     SpaceAnswerMessage spaceAnswerMessage = 15;
     InitSpaceUsersMessage initSpaceUsersMessage = 16;
+    RecordingEvidenceBarrier recordingEvidenceBarrier = 17;
   }
 }
 

@@ -41,10 +41,12 @@ const spaceManager = {
 
                 // Shadow-only protocol diagnostics. Never use this as ACL evidence:
                 // the producer barrier and recording boundary are not connected.
+                let shadowValid = false;
                 if (process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true") {
                     const data = message.message;
                     let evidenceSpace: string | undefined;
-                    if (data.$case === "joinSpaceMessage") evidenceSpace = data.joinSpaceMessage.spaceName;
+                    if (data.$case === "recordingEvidenceBarrier") evidenceSpace = data.recordingEvidenceBarrier.spaceName;
+                    else if (data.$case === "joinSpaceMessage") evidenceSpace = data.joinSpaceMessage.spaceName;
                     else if (data.$case === "leaveSpaceMessage") evidenceSpace = data.leaveSpaceMessage.spaceName;
                     else if (data.$case === "updateSpaceUserMessage") evidenceSpace = data.updateSpaceUserMessage.spaceName;
                     else if (data.$case === "syncSpaceUsersMessage") evidenceSpace = data.syncSpaceUsersMessage.spaceName;
@@ -52,8 +54,9 @@ const spaceManager = {
                         (data.spaceQueryMessage.query?.$case === "addSpaceUserQuery" || data.spaceQueryMessage.query?.$case === "removeSpaceUserQuery")) {
                         evidenceSpace = data.spaceQueryMessage.spaceName;
                     }
-                    if (evidenceSpace && !membershipShadow.observe(evidenceSpace, message.recordingMembershipCursor)) {
-                        console.error("recording_membership_shadow_invalid");
+                    if (evidenceSpace) {
+                        shadowValid = membershipShadow.observe(evidenceSpace, message.recordingMembershipCursor);
+                        if (!shadowValid) console.error("recording_membership_shadow_invalid");
                     }
                 }
                 switch (message.message.$case) {
@@ -107,6 +110,12 @@ const spaceManager = {
                         });
                         break;
                     }
+                    case "recordingEvidenceBarrier": {
+                        // Shadow protocol only. Not connected to recording release or ACL.
+                        pusher.acceptShadowBarrier(message.message.recordingEvidenceBarrier.spaceName,
+                            message.message.recordingEvidenceBarrier.barrierId, shadowValid);
+                        break;
+                    }
                     case "addSpaceUserToNotifyMessage": {
                         socketManager.handleAddSpaceUserToNotifyMessage(
                             pusher,
@@ -147,12 +156,14 @@ const spaceManager = {
         })
             .on("error", (e) => {
                 membershipShadow.close();
+                pusher.closeShadowBarriers();
                 console.error("Error on watchSpace", e);
                 Sentry.captureException(e);
                 socketManager.handleUnwatchAllSpaces(pusher);
             })
             .on("end", () => {
                 membershipShadow.close();
+                pusher.closeShadowBarriers();
                 socketManager.handleUnwatchAllSpaces(pusher);
                 pusher.end();
                 debug("watchSpace => ended %s", pusher.id);
