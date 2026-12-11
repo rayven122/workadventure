@@ -22,8 +22,13 @@ describe("RecordingMembershipQueue", () => {
         const invalid = vi.fn();
         const queue = new RecordingMembershipQueue(invalid);
         const seen = vi.fn();
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        const active = queue.enqueue(async () => { await gate; });
         const queued = queue.enqueue(async () => { seen(); });
         queue.close();
+        release();
+        await expect(active).rejects.toThrow("membership_queue_closed");
         await expect(queued).rejects.toThrow("membership_queue_closed");
         await expect(queue.barrier(async () => undefined)).rejects.toThrow("membership_queue_closed");
         expect(invalid).toHaveBeenCalledOnce();

@@ -23,6 +23,12 @@ export class RecordingMembershipShadow {
         return true;
     }
 
+    invalidate(space: string): void {
+        const current = this.spaces.get(space);
+        if (current) current.invalid = true;
+        else this.spaces.set(space, { generation: "", next: 0, invalid: true });
+    }
+
     /** Closing a transport invalidates every cursor of that generation. */
     close(): void { this.closed = true; }
 }

@@ -18,11 +18,16 @@ export class RecordingMembershipQueue {
             this.close();
             return Promise.reject(new Error("membership_queue_overflow"));
         }
+        const startNow = this.pending === 0;
         this.pending++;
-        const result = this.tail.then(async () => {
+        const execute = async () => {
             if (this.closed) throw new Error("membership_queue_closed");
             await operation();
-        });
+            if (this.closed) throw new Error("membership_queue_closed");
+        };
+        // Start an idle queue synchronously, preserving the existing handling
+        // order for unrelated traffic that may follow on the same stream.
+        const result = startNow ? execute() : this.tail.then(execute);
         this.tail = result.then(() => undefined, () => { this.close(); }).finally(() => { this.pending--; });
         return result;
     }
