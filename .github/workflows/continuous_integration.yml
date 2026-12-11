@@ -110,7 +110,9 @@ jobs:
           version: '3.x'
 
       - name: "Install dependencies"
-        run: npm ci --workspace=workadventureback
+        # The back integration test exercises the real pusher ↔ back gRPC
+        # boundary, so TypeScript resolves pusher source dependencies as well.
+        run: npm ci --workspace=workadventureback --workspace=workadventure-play
 
       - name: "Install messages dependencies"
         run: npm ci
