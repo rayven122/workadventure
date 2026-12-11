@@ -55,7 +55,10 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
                     senderUserId: user.spaceUserId, spaceEvent: { event: { $case: "automaticAudioInvitationMessage",
                         automaticAudioInvitationMessage: { recordingId, token, serverUrl: this.livekit.getLivekitFrontendUrl() } } } });
             }, Promise.resolve());
-            if (!await this.confirmParticipants(access, 15) || participants.some((member, i) => this.resolveUser(member.spaceUserId, member.subject)?.uuid !== verified[i]?.uuid)) {
+            if (!await this.confirmParticipants(access, 15)) {
+                throw new Error("audio_room_membership_unverified");
+            }
+            if (participants.some((member, i) => this.resolveUser(member.spaceUserId, member.subject)?.uuid !== verified[i]?.uuid)) {
                 throw new Error("audio_membership_changed");
             }
             // Once the request leaves this process, failure may still have created
