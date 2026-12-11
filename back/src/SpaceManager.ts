@@ -17,7 +17,6 @@ import type { Empty } from "@workadventure/messages/src/ts-proto-generated/googl
 import * as Sentry from "@sentry/node";
 import { socketManager } from "./Services/SocketManager";
 import { SpacesWatcher } from "./Model/SpacesWatcher";
-import { RecordingMembershipShadow } from "./Model/RecordingMembershipShadow";
 import { RecordingMembershipQueue } from "./Model/RecordingMembershipQueue";
 import { LivekitWebhookError } from "./Model/Services/LivekitService";
 
@@ -46,7 +45,7 @@ const spaceManager = {
         debug("watchSpace => called");
         const pusherUuid = uuid();
         const pusher = new SpacesWatcher(pusherUuid, call);
-        const membershipShadow = new RecordingMembershipShadow();
+        const membershipShadow = pusher.membershipShadow;
         const membershipQueues = new Map<string, RecordingMembershipQueue>();
         let disconnected = false;
 

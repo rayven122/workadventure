@@ -23,6 +23,12 @@ export class RecordingMembershipShadow {
         return true;
     }
 
+    snapshot(space: string): { generation: string; next: number } | undefined {
+        const current = this.spaces.get(space);
+        if (this.closed || !current || current.invalid) return undefined;
+        return { generation: current.generation, next: current.next };
+    }
+
     invalidate(space: string): void {
         const current = this.spaces.get(space);
         if (current) current.invalid = true;

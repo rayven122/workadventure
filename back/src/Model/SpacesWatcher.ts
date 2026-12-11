@@ -4,6 +4,7 @@ import * as Sentry from "@sentry/node";
 import Debug from "debug";
 import type { SpaceSocket } from "../SpaceManager";
 import { socketManager } from "../Services/SocketManager";
+import { RecordingMembershipShadow } from "./RecordingMembershipShadow";
 
 const debug = Debug("space");
 
@@ -13,8 +14,9 @@ const debug = Debug("space");
  * watched space, updates its data.
  */
 export class SpacesWatcher {
+    public readonly membershipShadow = new RecordingMembershipShadow();
     private _spacesWatched: Set<string>;
-    private readonly shadowBarriers = new Map<string, { spaceName: string; resolve(): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
+    private readonly shadowBarriers = new Map<string, { spaceName: string; resolve(value: { generation: string; next: number }): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
     private pingInterval: NodeJS.Timeout | undefined;
     private pongTimeout: NodeJS.Timeout | undefined;
     public constructor(
@@ -75,7 +77,7 @@ export class SpacesWatcher {
     }
 
     /** Diagnostic only: the response does not authorize a recording. */
-    public requestShadowBarrier(spaceName: string, timeoutMs = 10_000): Promise<void> {
+    public requestShadowBarrier(spaceName: string, timeoutMs = 10_000): Promise<{ generation: string; next: number }> {
         if (process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW !== "true" || !this._spacesWatched.has(spaceName)) {
             return Promise.reject(new Error("membership_shadow_unavailable"));
         }
@@ -101,7 +103,8 @@ export class SpacesWatcher {
         if (!pending || pending.spaceName !== spaceName) return;
         this.shadowBarriers.delete(barrierId);
         clearTimeout(pending.timer);
-        if (cursorValid) pending.resolve();
+        const snapshot = cursorValid ? this.membershipShadow.snapshot(spaceName) : undefined;
+        if (snapshot) pending.resolve(snapshot);
         else pending.reject(new Error("membership_shadow_barrier_invalid"));
     }
 
@@ -119,6 +122,7 @@ export class SpacesWatcher {
     }
 
     public end() {
+        this.membershipShadow.close();
         this.closeShadowBarriers();
         clearInterval(this.pingInterval);
         this.clearPongTimeout();

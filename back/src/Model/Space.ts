@@ -100,6 +100,16 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                     undefined,
                     transfer,
                 );
+                let shadowStart: { revision: number; watchers: SpacesWatcher[]; cursors: { generation: string; next: number }[] } | undefined;
+                const captureShadowBoundary = async () => {
+                    const revision = this.audioMembershipRevision;
+                    const watchers = [...this.users.keys()];
+                    if (watchers.length === 0) throw new Error("membership_shadow_sources_missing");
+                    const cursors = await Promise.all(watchers.map((watcher) => watcher.requestShadowBarrier(this.name)));
+                    if (revision !== this.audioMembershipRevision || watchers.length !== this.users.size ||
+                        watchers.some((watcher) => !this.users.has(watcher))) throw new Error("membership_shadow_topology_changed");
+                    return { revision, watchers, cursors };
+                };
                 return {
                     authenticatedSubject,
                     authenticatedEmail: (id: string) => this.getUser(id) ? this.authenticatedEmails.get(id) : undefined,
@@ -112,15 +122,18 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                         () => this.audioMembershipRevision,
                         () => driver.getTransferred(),
                         process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" ? async () => {
-                            const revision = this.audioMembershipRevision;
-                            const watchers = [...this.users.keys()];
-                            if (watchers.length === 0) throw new Error("membership_shadow_sources_missing");
-                            await Promise.all(watchers.map((watcher) => watcher.requestShadowBarrier(this.name)));
-                            if (revision !== this.audioMembershipRevision || watchers.length !== this.users.size ||
-                                watchers.some((watcher) => !this.users.has(watcher))) {
-                                throw new Error("membership_shadow_topology_changed");
+                            const end = await captureShadowBoundary();
+                            if (!shadowStart || end.revision !== shadowStart.revision || end.watchers.length !== shadowStart.watchers.length ||
+                                end.watchers.some((watcher, index) => watcher !== shadowStart?.watchers[index] ||
+                                    end.cursors[index]?.generation !== shadowStart.cursors[index]?.generation ||
+                                    end.cursors[index]?.next !== (shadowStart.cursors[index]?.next ?? -2) + 1)) {
+                                throw new Error("membership_shadow_interval_unproven");
                             }
-                            // This deliberately never clears the journal's dirty state.
+                            // Even a matching interval never clears the journal's dirty state.
+                        } : undefined,
+                        process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" ? async () => {
+                            shadowStart = undefined;
+                            shadowStart = await captureShadowBoundary();
                         } : undefined,
                     )),
                 };
@@ -379,6 +392,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public addWatcher(watcher: SpacesWatcher) {
+        this.audioMembershipRevision++;
         this.users.set(watcher, new Map<string, SpaceUser>());
         this.usersToNotify.set(watcher, new Map<string, SpaceUser>());
         debug(`Space ${this.name} => watcher added ${watcher.id}`);

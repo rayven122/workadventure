@@ -66,6 +66,19 @@ describe("journaled automatic audio", () => {
         } finally { quiet.mockRestore(); }
     });
 
+    it("observes start and stop barriers around Egress without publishing a clean recording", async () => {
+        const { journal, driver } = setup();
+        const begin = vi.fn().mockResolvedValue(undefined);
+        const end = vi.fn().mockResolvedValue(undefined);
+        const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal,
+            () => "egress", () => 0, () => output, end, begin);
+        await wrapped.start(members);
+        await wrapped.stop({ quarantine: true });
+        expect(begin.mock.invocationCallOrder[0]).toBeLessThan(driver.start.mock.invocationCallOrder[0]);
+        expect(driver.stop.mock.invocationCallOrder[0]).toBeLessThan(end.mock.invocationCallOrder[0]);
+        expect(journal.dirty).toHaveBeenCalledOnce();
+    });
+
     it("does not start or retry when the intent response is ambiguous", async () => {
         const { journal, driver, wrapped } = setup();
         journal.intent.mockRejectedValueOnce(new Error("timeout"));

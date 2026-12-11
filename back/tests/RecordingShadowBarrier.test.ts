@@ -14,9 +14,10 @@ describe("shadow membership barriers", () => {
             const result = watcher.requestShadowBarrier("room");
             const sent = vi.mocked(socket.write).mock.calls.at(-1)?.[0];
             if (sent?.message?.$case !== "recordingEvidenceBarrier") throw new Error("missing_barrier");
+            watcher.membershipShadow.observe("room", { spaceName: "room", generation: "f438179d-97b5-4f07-95f0-01f8c2903478", sequence: 0 });
             watcher.acceptShadowBarrier("other", sent.message.recordingEvidenceBarrier.barrierId, true);
             watcher.acceptShadowBarrier("room", sent.message.recordingEvidenceBarrier.barrierId, true);
-            await expect(result).resolves.toBeUndefined();
+            await expect(result).resolves.toEqual({ generation: "f438179d-97b5-4f07-95f0-01f8c2903478", next: 1 });
         } finally { watcher.end(); }
     });
     it("rejects invalid cursors and disconnects", async () => {
