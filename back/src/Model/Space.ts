@@ -53,6 +53,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     private readonly authenticatedEmails = new Map<string, string>();
     // This is only a local race detector, not a durable membership proof.
     private audioMembershipRevision = 0;
+    private audioWatcherRevision = 0;
     // Number of users publishing at least one stream (camera, screen or microphone)
     private _nbPublishers = 0;
     // Number of users (number of users in this space)
@@ -103,15 +104,16 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                 );
                 let shadowHistory: RecordingMembershipHistory | undefined;
                 let journaledDriver: JournaledAudioDriver | undefined;
-                let shadowStart: { revision: number; watchers: SpacesWatcher[]; cursors: { generation: string; next: number }[] } | undefined;
+                let shadowStart: { revision: number; watcherRevision: number; watchers: SpacesWatcher[]; cursors: { generation: string; next: number }[] } | undefined;
                 const captureShadowBoundary = async () => {
                     const revision = this.audioMembershipRevision;
+                    const watcherRevision = this.audioWatcherRevision;
                     const watchers = [...this.users.keys()];
                     if (watchers.length === 0) throw new Error("membership_shadow_sources_missing");
                     const cursors = await Promise.all(watchers.map((watcher) => watcher.requestShadowBarrier(this.name)));
-                    if (revision !== this.audioMembershipRevision || watchers.length !== this.users.size ||
+                    if (revision !== this.audioMembershipRevision || watcherRevision !== this.audioWatcherRevision || watchers.length !== this.users.size ||
                         watchers.some((watcher) => !this.users.has(watcher))) throw new Error("membership_shadow_topology_changed");
-                    return { revision, watchers, cursors };
+                    return { revision, watcherRevision, watchers, cursors };
                 };
                 return {
                     authenticatedSubject,
@@ -131,7 +133,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                         () => driver.getTransferred(),
                         process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" ? async () => {
                             const end = await captureShadowBoundary();
-                            if (!shadowStart || !shadowHistory || end.watchers.length !== shadowStart.watchers.length ||
+                            if (!shadowStart || !shadowHistory || end.watcherRevision !== shadowStart.watcherRevision || end.watchers.length !== shadowStart.watchers.length ||
                                 end.watchers.some((watcher, index) => watcher !== shadowStart?.watchers[index] ||
                                     end.cursors[index]?.generation !== shadowStart.cursors[index]?.generation ||
                                     (end.cursors[index]?.next ?? -1) < (shadowStart.cursors[index]?.next ?? -1) + 1)) {
@@ -407,6 +409,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
 
     public addWatcher(watcher: SpacesWatcher) {
         this.audioMembershipRevision++;
+        this.audioWatcherRevision++;
         this.users.set(watcher, new Map<string, SpaceUser>());
         this.usersToNotify.set(watcher, new Map<string, SpaceUser>());
         debug(`Space ${this.name} => watcher added ${watcher.id}`);
@@ -437,6 +440,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
 
     public removeWatcher(watcher: SpacesWatcher) {
         this.audioMembershipRevision++;
+        this.audioWatcherRevision++;
         const spaceUsers = this.users.get(watcher);
         const spaceUsersToNotify = this.usersToNotify.get(watcher);
 
