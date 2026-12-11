@@ -20,7 +20,7 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         private readonly membershipRevision: () => number = () => 0,
         private readonly getTransferred: () => { sha256: string; key: string; bytes: number } | undefined = () => undefined,
         private readonly observeStoppedBoundary?: () => Promise<void>,
-        private readonly observeStartedBoundary?: () => Promise<void>,
+        private readonly observeStartedBoundary?: (participants: readonly AudioParticipant[]) => Promise<void>,
     ) {}
 
     async start(participants: readonly AudioParticipant[]): Promise<void> {
@@ -42,7 +42,7 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             throw new Error("audio_membership_changed_before_start");
         }
         if (this.observeStartedBoundary) {
-            try { await this.observeStartedBoundary(); }
+            try { await this.observeStartedBoundary(participants); }
             catch { console.error("automatic_audio_shadow_start_unproven"); }
         }
         try {

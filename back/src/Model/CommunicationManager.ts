@@ -75,6 +75,7 @@ export interface CommunicationManagerDependencies {
         lifecycle: AutomaticAudioLifecycle;
         authenticatedSubject(spaceUserId: string): string | undefined;
         authenticatedEmail?(spaceUserId: string): string | undefined;
+        observeMembers?(members: readonly { spaceUserId: string; subject: string; email?: string }[]): void;
     };
     automaticAudioFactory?: (recordings: IRecordingManager) => NonNullable<CommunicationManagerDependencies["automaticAudio"]>;
 }
@@ -189,6 +190,8 @@ export class CommunicationManager implements ICommunicationManager {
             subject: automatic.authenticatedSubject(user.spaceUserId) ?? "",
             email: automatic.authenticatedEmail?.(user.spaceUserId),
         }));
+        try { automatic.observeMembers?.(members); }
+        catch { console.error("automatic_audio_shadow_history_unproven"); }
         // Recording errors never prevent the conversation itself. The lifecycle
         // retains failed/ambiguous state and will not issue another start.
         void automatic.lifecycle.reconcile(members).catch(() => {

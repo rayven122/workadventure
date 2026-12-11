@@ -33,6 +33,7 @@ import { automaticAudioFrontendUrl } from "./AutomaticAudioFrontendUrl";
 import { createAutomaticAudioTransfer } from "./AutomaticAudioStorage";
 import { AutomaticAudioLifecycle } from "./AutomaticAudioLifecycle";
 import { AutomaticAudioJournal } from "./AutomaticAudioJournal";
+import { RecordingMembershipHistory } from "./RecordingMembershipHistory";
 import { JournaledAudioDriver } from "./JournaledAudioDriver";
 import { LiveKitService } from "./Services/LivekitService";
 import { LIVEKIT_API_KEY, LIVEKIT_API_SECRET, LIVEKIT_HOST, PLAY_URL } from "../Enum/EnvironmentVariable";
@@ -100,6 +101,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                     undefined,
                     transfer,
                 );
+                let shadowHistory: RecordingMembershipHistory | undefined;
                 let shadowStart: { revision: number; watchers: SpacesWatcher[]; cursors: { generation: string; next: number }[] } | undefined;
                 const captureShadowBoundary = async () => {
                     const revision = this.audioMembershipRevision;
@@ -112,6 +114,9 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                 };
                 return {
                     authenticatedSubject,
+                    observeMembers: process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" ? (members) => {
+                        shadowHistory?.observe(Math.floor(Date.now() / 1000), members);
+                    } : undefined,
                     authenticatedEmail: (id: string) => this.getUser(id) ? this.authenticatedEmails.get(id) : undefined,
                     lifecycle: new AutomaticAudioLifecycle(new JournaledAudioDriver(
                         driver,
@@ -123,17 +128,22 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                         () => driver.getTransferred(),
                         process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" ? async () => {
                             const end = await captureShadowBoundary();
-                            if (!shadowStart || end.revision !== shadowStart.revision || end.watchers.length !== shadowStart.watchers.length ||
+                            if (!shadowStart || !shadowHistory || end.watchers.length !== shadowStart.watchers.length ||
                                 end.watchers.some((watcher, index) => watcher !== shadowStart?.watchers[index] ||
                                     end.cursors[index]?.generation !== shadowStart.cursors[index]?.generation ||
-                                    end.cursors[index]?.next !== (shadowStart.cursors[index]?.next ?? -2) + 1)) {
+                                    (end.cursors[index]?.next ?? -1) < (shadowStart.cursors[index]?.next ?? -1) + 1)) {
                                 throw new Error("membership_shadow_interval_unproven");
                             }
-                            // Even a matching interval never clears the journal's dirty state.
+                            const artifact = driver.getFinalArtifact();
+                            if (!artifact) throw new Error("membership_shadow_artifact_missing");
+                            // Build intervals for diagnostic verification only; no ACL or receipt is issued.
+                            shadowHistory.finish(artifact.startedAt, artifact.endedAt);
                         } : undefined,
-                        process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" ? async () => {
+                        process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" ? async (participants) => {
                             shadowStart = undefined;
+                            shadowHistory = undefined;
                             shadowStart = await captureShadowBoundary();
+                            shadowHistory = new RecordingMembershipHistory(Math.floor(Date.now() / 1000), participants);
                         } : undefined,
                     )),
                 };
