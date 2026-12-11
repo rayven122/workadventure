@@ -13,7 +13,7 @@ function createRoom() {
 type TestTrack = { readyState: string; stop: ReturnType<typeof vi.fn> };
 
 function stream(track: TestTrack): MediaStream {
-    return { getAudioTracks: () => [track], getVideoTracks: () => [{ kind: "video" }] } as MediaStream;
+    return { getAudioTracks: () => [track], getVideoTracks: () => [{ kind: "video" }] } as unknown as MediaStream;
 }
 
 function track(): TestTrack {
