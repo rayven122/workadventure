@@ -21,11 +21,21 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         private readonly space: ICommunicationSpace,
         private readonly livekit: LiveKitService,
         private readonly resolveUser: (id: string, subject: string) => SpaceUser | undefined,
-        private readonly wait: () => Promise<void> = () => new Promise((resolve) => { setTimeout(resolve, 1_000); }),
-        private readonly transfer?: (recordingId: string, artifact: FinalAudioArtifact) => Promise<{ sha256: string; key: string; bytes: number }>,
+        private readonly wait: () => Promise<void> = () =>
+            new Promise((resolve) => {
+                setTimeout(resolve, 1_000);
+            }),
+        private readonly transfer?: (
+            recordingId: string,
+            artifact: FinalAudioArtifact,
+        ) => Promise<{ sha256: string; key: string; bytes: number }>,
     ) {}
 
-    async start(participants: readonly AudioParticipant[], recordingId?: string, journal?: AudioRecordingJournal): Promise<void> {
+    async start(
+        participants: readonly AudioParticipant[],
+        recordingId?: string,
+        journal?: AudioRecordingJournal,
+    ): Promise<void> {
         if (this.started || this.access) throw new Error("audio_room_unresolved");
         if (process.env.RAYVEN_AUTO_AUDIO_ONLY !== "true") throw new Error("audio_only_required");
         if (!recordingId || !/^[0-9a-f-]{36}$/.test(recordingId)) throw new Error("audio_recording_identity_invalid");
@@ -34,9 +44,12 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         this.finalArtifact = undefined;
         this.transferred = undefined;
         const users = participants.map((member) => this.resolveUser(member.spaceUserId, member.subject));
-        if (users.length < 2 || users.some((user) => !user || !user.uuid)) throw new Error("audio_membership_unverified");
+        if (users.length < 2 || users.some((user) => !user || !user.uuid))
+            throw new Error("audio_membership_unverified");
         const verified = users as SpaceUser[];
-        const access = new RecordingRoomAccess(verified.map((user) => ({ spaceUserId: user.spaceUserId, uuid: user.uuid })));
+        const access = new RecordingRoomAccess(
+            verified.map((user) => ({ spaceUserId: user.spaceUserId, uuid: user.uuid })),
+        );
         this.access = access;
         const room = access.getRoomName();
         let requested = false;
@@ -48,17 +61,34 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
             await verified.reduce(async (previous, user, i) => {
                 await previous;
                 const member = participants[i];
-                if (!user || !member || this.resolveUser(member.spaceUserId, member.subject)?.uuid !== user.uuid) throw new Error("audio_membership_changed");
+                if (!user || !member || this.resolveUser(member.spaceUserId, member.subject)?.uuid !== user.uuid)
+                    throw new Error("audio_membership_changed");
                 const token = await this.livekit.generateRecordingRoomToken(access, user);
                 this.invited.push(user.spaceUserId);
-                this.space.dispatchPrivateEvent({ spaceName: this.space.getSpaceName(), receiverUserId: user.spaceUserId,
-                    senderUserId: user.spaceUserId, spaceEvent: { event: { $case: "automaticAudioInvitationMessage",
-                        automaticAudioInvitationMessage: { recordingId, token, serverUrl: this.livekit.getLivekitFrontendUrl() } } } });
+                this.space.dispatchPrivateEvent({
+                    spaceName: this.space.getSpaceName(),
+                    receiverUserId: user.spaceUserId,
+                    senderUserId: user.spaceUserId,
+                    spaceEvent: {
+                        event: {
+                            $case: "automaticAudioInvitationMessage",
+                            automaticAudioInvitationMessage: {
+                                recordingId,
+                                token,
+                                serverUrl: this.livekit.getLivekitFrontendUrl(),
+                            },
+                        },
+                    },
+                });
             }, Promise.resolve());
-            if (!await this.confirmParticipants(access, 15)) {
+            if (!(await this.confirmParticipants(access, 15))) {
                 throw new Error("audio_room_membership_unverified");
             }
-            if (participants.some((member, i) => this.resolveUser(member.spaceUserId, member.subject)?.uuid !== verified[i]?.uuid)) {
+            if (
+                participants.some(
+                    (member, i) => this.resolveUser(member.spaceUserId, member.subject)?.uuid !== verified[i]?.uuid,
+                )
+            ) {
                 throw new Error("audio_membership_changed");
             }
             // Once the request leaves this process, failure may still have created
@@ -80,10 +110,18 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
             if (this.egressId) {
                 // If Egress returned an identity but failed our checks, stop it
                 // even though the room and outcome still require reconciliation.
-                try { await this.livekit.stopRecording(this.egressId); } catch { /* remain quarantined */ }
+                try {
+                    await this.livekit.stopRecording(this.egressId);
+                } catch {
+                    /* remain quarantined */
+                }
             }
             if (!requested) {
-                try { await this.livekit.deleteRecordingRoomAndConfirm(room); } catch { /* keep quarantined for reconciliation */ }
+                try {
+                    await this.livekit.deleteRecordingRoomAndConfirm(room);
+                } catch {
+                    /* keep quarantined for reconciliation */
+                }
             }
             throw error;
         }
@@ -95,8 +133,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
 
     async verifyRunning(): Promise<void> {
         const access = this.access;
-        if (!this.started || !access || this.participants.length < 2 ||
-            !this.membersStillMatch()) {
+        if (!this.started || !access || this.participants.length < 2 || !this.membersStillMatch()) {
             throw new Error("audio_membership_unverified");
         }
         await this.livekit.confirmRecordingRoomParticipants(access);
@@ -120,12 +157,15 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         if (!access || !egressId || !recordingId || !this.started) throw new Error("audio_egress_identity_unavailable");
         this.disconnectPublishers(recordingId);
         const room = access.getRoomName();
-        await access.shutdown(async () => {
-            await this.livekit.stopRecording(egressId);
-            if (!await this.confirmStopped(egressId, room, 15)) throw new Error("audio_egress_stop_unconfirmed");
-            this.finalArtifact = await this.livekit.getFinalAudioArtifact(egressId, room, recordingId);
-            options.onStopped?.();
-        }, (name) => this.livekit.deleteRecordingRoomAndConfirm(name));
+        await access.shutdown(
+            async () => {
+                await this.livekit.stopRecording(egressId);
+                if (!(await this.confirmStopped(egressId, room, 15))) throw new Error("audio_egress_stop_unconfirmed");
+                this.finalArtifact = await this.livekit.getFinalAudioArtifact(egressId, room, recordingId);
+                options.onStopped?.();
+            },
+            (name) => this.livekit.deleteRecordingRoomAndConfirm(name),
+        );
         const artifact = this.finalArtifact;
         if (!artifact || !this.transfer) throw new Error("audio_transfer_unavailable");
         const copied = await this.transfer(recordingId, artifact);
@@ -141,10 +181,20 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
     private disconnectPublishers(recordingId: string): void {
         for (const spaceUserId of this.invited) {
             try {
-                this.space.dispatchPrivateEvent({ spaceName: this.space.getSpaceName(), receiverUserId: spaceUserId,
-                    senderUserId: spaceUserId, spaceEvent: { event: { $case: "automaticAudioDisconnectMessage",
-                        automaticAudioDisconnectMessage: { recordingId } } } });
-            } catch { /* room deletion and Egress shutdown must still be attempted */ }
+                this.space.dispatchPrivateEvent({
+                    spaceName: this.space.getSpaceName(),
+                    receiverUserId: spaceUserId,
+                    senderUserId: spaceUserId,
+                    spaceEvent: {
+                        event: {
+                            $case: "automaticAudioDisconnectMessage",
+                            automaticAudioDisconnectMessage: { recordingId },
+                        },
+                    },
+                });
+            } catch {
+                /* room deletion and Egress shutdown must still be attempted */
+            }
         }
         this.invited = [];
     }

@@ -21,7 +21,8 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         private readonly createJournal: () => AutomaticAudioJournal,
         private readonly getEgressId: () => string | undefined,
         private readonly membershipRevision: () => number = () => 0,
-        private readonly getTransferred: () => { sha256: string; key: string; bytes: number } | undefined = () => undefined,
+        private readonly getTransferred: () => { sha256: string; key: string; bytes: number } | undefined = () =>
+            undefined,
         private readonly observeStoppedBoundary?: () => Promise<QuarantinedAudioProof | void>,
         private readonly observeStartedBoundary?: (participants: readonly AudioParticipant[]) => Promise<void>,
         private readonly captureDuringStop = false,
@@ -47,12 +48,20 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         this.lastMembers = this.membersKey(participants);
         if (this.membershipRevision() !== revision) {
             this.failed = true;
-            try { await journal.dirty(); } catch { /* leave intent for reconciliation */ }
+            try {
+                await journal.dirty();
+            } catch {
+                /* leave intent for reconciliation */
+            }
             throw new Error("audio_membership_changed_before_start");
         }
         if (this.observeStartedBoundary) {
-            try { await this.observeStartedBoundary(participants); }
-            catch { this.evidencePoisoned = true; console.error("automatic_audio_shadow_start_unproven"); }
+            try {
+                await this.observeStartedBoundary(participants);
+            } catch {
+                this.evidencePoisoned = true;
+                console.error("automatic_audio_shadow_start_unproven");
+            }
         }
         try {
             await this.driver.start(participants, journal.recordingId, {
@@ -63,14 +72,22 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             // A failed start may still have created an Egress remotely. It is
             // unsafe to retry or mark closed without authoritative recovery.
             this.failed = true;
-            try { await journal.dirty(); } catch { /* leave intent for reconciliation */ }
+            try {
+                await journal.dirty();
+            } catch {
+                /* leave intent for reconciliation */
+            }
             throw error;
         }
         if (this.membershipRevision() !== revision) {
             // A mutation happened while Egress was starting. Stop regardless
             // of audit outcome; this segment can never establish membership.
             this.evidencePoisoned = true;
-            try { await this.stop({ quarantine: true }); } finally { this.failed = true; }
+            try {
+                await this.stop({ quarantine: true });
+            } finally {
+                this.failed = true;
+            }
             throw new Error("audio_membership_changed_during_start");
         }
         // A recovery process may stop an Egress after the durable lease expires.
@@ -81,10 +98,18 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             (async () => {
                 await this.driver.verifyRunning?.();
                 await journal.heartbeat();
-            })().catch(async () => {
-                try { await this.stop({ quarantine: true }); } catch { /* reconciliation is required */ }
-                this.failed = true;
-            }).finally(() => { this.heartbeatPending = false; });
+            })()
+                .catch(async () => {
+                    try {
+                        await this.stop({ quarantine: true });
+                    } catch {
+                        /* reconciliation is required */
+                    }
+                    this.failed = true;
+                })
+                .finally(() => {
+                    this.heartbeatPending = false;
+                });
         }, 30_000);
         this.heartbeatTimer.unref();
     }
@@ -104,11 +129,16 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         });
     }
 
-    invalidateEvidence(): void { this.evidencePoisoned = true; }
+    invalidateEvidence(): void {
+        this.evidencePoisoned = true;
+    }
 
     private membersKey(participants: readonly AudioParticipant[]): string {
-        return JSON.stringify(participants.map((member) => ({ id: member.spaceUserId, subject: member.subject, email: member.email ?? "" }))
-            .sort((a, b) => a.id.localeCompare(b.id)));
+        return JSON.stringify(
+            participants
+                .map((member) => ({ id: member.spaceUserId, subject: member.subject, email: member.email ?? "" }))
+                .sort((a, b) => a.id.localeCompare(b.id)),
+        );
     }
 
     async stop(options: { quarantine: true }): Promise<void> {
@@ -117,7 +147,11 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         this.heartbeatTimer = undefined;
         const operation = this.stopOnce(options);
         this.stopPromise = operation;
-        try { await operation; } finally { if (this.stopPromise === operation) this.stopPromise = undefined; }
+        try {
+            await operation;
+        } finally {
+            if (this.stopPromise === operation) this.stopPromise = undefined;
+        }
     }
 
     private async stopOnce(options: { quarantine: true }): Promise<void> {
@@ -126,21 +160,39 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         if (!journal || !egressId || this.failed) throw new Error("audio_journal_unresolved");
         let journalFailed = false;
         if (!this.captureDuringStop) {
-            try { await journal.dirty(); } catch { journalFailed = true; }
+            try {
+                await journal.dirty();
+            } catch {
+                journalFailed = true;
+            }
         }
         try {
             // Stop even if journaling failed; never leave recording running just
             // because the audit service is unavailable.
-            await this.driver.stop({ ...options, onStopped: () => { this.egressStopped = true; } });
+            await this.driver.stop({
+                ...options,
+                onStopped: () => {
+                    this.egressStopped = true;
+                },
+            });
             this.egressStopped = true;
             let proof: QuarantinedAudioProof | void = undefined;
             if (this.observeStoppedBoundary) {
-                try { proof = await this.observeStoppedBoundary(); }
-                catch { this.evidencePoisoned = true; console.error("automatic_audio_shadow_boundary_unproven"); }
+                try {
+                    proof = await this.observeStoppedBoundary();
+                } catch {
+                    this.evidencePoisoned = true;
+                    console.error("automatic_audio_shadow_boundary_unproven");
+                }
             }
-            const eligible = this.allowQuarantinedReceipt && this.captureDuringStop && !this.evidencePoisoned && Boolean(proof);
+            const eligible =
+                this.allowQuarantinedReceipt && this.captureDuringStop && !this.evidencePoisoned && Boolean(proof);
             if (this.captureDuringStop && !eligible) {
-                try { await journal.dirty(); } catch { journalFailed = true; }
+                try {
+                    await journal.dirty();
+                } catch {
+                    journalFailed = true;
+                }
             }
             if (journalFailed) throw new Error("audio_journal_unresolved");
             const output = this.getTransferred();
@@ -150,8 +202,11 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             // checks Access identity and the active ATS directory.
             if (eligible && proof && !this.evidencePoisoned) await journal.sendQuarantinedReceipt(proof, output);
             if (eligible && proof && !this.evidencePoisoned && this.allowRelease) {
-                try { await journal.releaseQuarantinedReceipt(proof, output); }
-                catch { console.error("automatic_audio_release_pending"); }
+                try {
+                    await journal.releaseQuarantinedReceipt(proof, output);
+                } catch {
+                    console.error("automatic_audio_release_pending");
+                }
             }
             this.current = undefined;
         } catch (error) {

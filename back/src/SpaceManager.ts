@@ -33,8 +33,11 @@ function membershipSpace(message: PusherToBackSpaceMessage): string | undefined 
     if (data.$case === "leaveSpaceMessage") return data.leaveSpaceMessage.spaceName;
     if (data.$case === "updateSpaceUserMessage") return data.updateSpaceUserMessage.spaceName;
     if (data.$case === "syncSpaceUsersMessage") return data.syncSpaceUsersMessage.spaceName;
-    if (data.$case === "spaceQueryMessage" &&
-        (data.spaceQueryMessage.query?.$case === "addSpaceUserQuery" || data.spaceQueryMessage.query?.$case === "removeSpaceUserQuery")) {
+    if (
+        data.$case === "spaceQueryMessage" &&
+        (data.spaceQueryMessage.query?.$case === "addSpaceUserQuery" ||
+            data.spaceQueryMessage.query?.$case === "removeSpaceUserQuery")
+    ) {
         return data.spaceQueryMessage.spaceName;
     }
     return undefined;
@@ -114,19 +117,27 @@ const spaceManager = {
                     }
                     case "spaceQueryMessage": {
                         if (queued) {
-                            const ok = await socketManager.handleSpaceQueryMessage(pusher, message.message.spaceQueryMessage);
+                            const ok = await socketManager.handleSpaceQueryMessage(
+                                pusher,
+                                message.message.spaceQueryMessage,
+                            );
                             if (!ok) throw new Error("membership_query_unconfirmed");
                         } else {
-                            socketManager.handleSpaceQueryMessage(pusher, message.message.spaceQueryMessage).catch((e) => {
-                                console.error("Error while handling space query message", e);
-                            });
+                            socketManager
+                                .handleSpaceQueryMessage(pusher, message.message.spaceQueryMessage)
+                                .catch((e) => {
+                                    console.error("Error while handling space query message", e);
+                                });
                         }
                         break;
                     }
                     case "recordingEvidenceBarrier": {
                         // Shadow protocol only. Not connected to recording release or ACL.
-                        pusher.acceptShadowBarrier(message.message.recordingEvidenceBarrier.spaceName,
-                            message.message.recordingEvidenceBarrier.barrierId, shadowValid);
+                        pusher.acceptShadowBarrier(
+                            message.message.recordingEvidenceBarrier.spaceName,
+                            message.message.recordingEvidenceBarrier.barrierId,
+                            shadowValid,
+                        );
                         break;
                     }
                     case "addSpaceUserToNotifyMessage": {
@@ -170,23 +181,30 @@ const spaceManager = {
         };
 
         call.on("data", (message: PusherToBackSpaceMessage) => {
-            const space = process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" ? membershipSpace(message) : undefined;
-            if (!space) { handleMessage(message, false).catch(() => console.error("recording_membership_message_failed")); return; }
+            const space =
+                process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" ? membershipSpace(message) : undefined;
+            if (!space) {
+                handleMessage(message, false).catch(() => console.error("recording_membership_message_failed"));
+                return;
+            }
             let queue = membershipQueues.get(space);
             if (!queue) {
                 queue = new RecordingMembershipQueue(() => membershipShadow.invalidate(space));
                 membershipQueues.set(space, queue);
             }
             let started = false;
-            queue.enqueue(async () => {
-                started = true;
-                await handleMessage(message, true);
-            }).catch(() => {
-                console.error("recording_membership_queue_invalid");
-                // Evidence is poisoned, but don't lose normal membership traffic.
-                // A disconnected transport must never resurrect its users.
-                if (!started && !disconnected) handleMessage(message, false).catch(() => console.error("recording_membership_message_failed"));
-            });
+            queue
+                .enqueue(async () => {
+                    started = true;
+                    await handleMessage(message, true);
+                })
+                .catch(() => {
+                    console.error("recording_membership_queue_invalid");
+                    // Evidence is poisoned, but don't lose normal membership traffic.
+                    // A disconnected transport must never resurrect its users.
+                    if (!started && !disconnected)
+                        handleMessage(message, false).catch(() => console.error("recording_membership_message_failed"));
+                });
         })
             .on("error", (e) => {
                 disconnected = true;

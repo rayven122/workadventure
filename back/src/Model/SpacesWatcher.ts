@@ -16,7 +16,15 @@ const debug = Debug("space");
 export class SpacesWatcher {
     public readonly membershipShadow = new RecordingMembershipShadow();
     private _spacesWatched: Set<string>;
-    private readonly shadowBarriers = new Map<string, { spaceName: string; resolve(value: { generation: string; next: number }): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
+    private readonly shadowBarriers = new Map<
+        string,
+        {
+            spaceName: string;
+            resolve(value: { generation: string; next: number }): void;
+            reject(error: Error): void;
+            timer: ReturnType<typeof setTimeout>;
+        }
+    >();
     private pingInterval: NodeJS.Timeout | undefined;
     private pongTimeout: NodeJS.Timeout | undefined;
     public constructor(
@@ -89,7 +97,9 @@ export class SpacesWatcher {
             }, timeoutMs);
             this.shadowBarriers.set(barrierId, { spaceName, resolve, reject, timer });
             try {
-                this.write({ message: { $case: "recordingEvidenceBarrier", recordingEvidenceBarrier: { spaceName, barrierId } } });
+                this.write({
+                    message: { $case: "recordingEvidenceBarrier", recordingEvidenceBarrier: { spaceName, barrierId } },
+                });
             } catch {
                 clearTimeout(timer);
                 this.shadowBarriers.delete(barrierId);

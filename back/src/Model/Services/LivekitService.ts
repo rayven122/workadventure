@@ -148,12 +148,14 @@ export class LiveKitService {
             canPublish: true,
             canSubscribe: !recordingOnly,
             roomJoin: true,
-            canPublishSources: recordingOnly ? [TrackSource.MICROPHONE] : [
-                TrackSource.CAMERA,
-                TrackSource.MICROPHONE,
-                TrackSource.SCREEN_SHARE,
-                TrackSource.SCREEN_SHARE_AUDIO,
-            ],
+            canPublishSources: recordingOnly
+                ? [TrackSource.MICROPHONE]
+                : [
+                      TrackSource.CAMERA,
+                      TrackSource.MICROPHONE,
+                      TrackSource.SCREEN_SHARE,
+                      TrackSource.SCREEN_SHARE_AUDIO,
+                  ],
         });
         return token.toJwt();
     }
@@ -228,13 +230,18 @@ export class LiveKitService {
             const secret = audioOnly ? process.env.RAYVEN_AUTO_AUDIO_S3_SECRET_KEY : LIVEKIT_RECORDING_S3_SECRET_KEY;
             const region = audioOnly ? process.env.RAYVEN_AUTO_AUDIO_S3_REGION : LIVEKIT_RECORDING_S3_REGION;
             const bucket = audioOnly ? process.env.RAYVEN_AUTO_AUDIO_S3_BUCKET : LIVEKIT_RECORDING_S3_BUCKET;
-            if (audioOnly && (!endpoint || !accessKey || !secret || !region || !bucket || bucket === LIVEKIT_RECORDING_S3_BUCKET)) {
+            if (
+                audioOnly &&
+                (!endpoint || !accessKey || !secret || !region || !bucket || bucket === LIVEKIT_RECORDING_S3_BUCKET)
+            ) {
                 throw new Error("Automatic audio quarantine storage is not configured");
             }
 
             const timestamp = new Date().toISOString().slice(0, 19);
 
-            const videoFilepath = audioOnly ? `quarantine/${recordingSessionId}` : `${folderName}/recording-${timestamp}`;
+            const videoFilepath = audioOnly
+                ? `quarantine/${recordingSessionId}`
+                : `${folderName}/recording-${timestamp}`;
             const thumbnailFilepath = `${folderName}/thumbnail-${timestamp}`;
 
             const s3Config = new S3Upload({

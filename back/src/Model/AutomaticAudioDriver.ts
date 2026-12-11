@@ -14,7 +14,10 @@ export class AutomaticAudioDriver implements AudioLifecycleDriver {
         private readonly recordings: IRecordingManager,
         private readonly resolveUser: (spaceUserId: string, subject: string) => SpaceUser | undefined,
         private readonly confirmStopped: (egressId: string) => Promise<boolean>,
-        private readonly wait: () => Promise<void> = () => new Promise((resolve) => { setTimeout(resolve, 1_000); }),
+        private readonly wait: () => Promise<void> = () =>
+            new Promise((resolve) => {
+                setTimeout(resolve, 1_000);
+            }),
     ) {}
 
     async start(participants: readonly AudioParticipant[]): Promise<void> {

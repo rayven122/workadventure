@@ -12,12 +12,19 @@ export class RecordingAdmissionCoordinator {
 
     private serialize<T>(fn: () => Promise<T>): Promise<T> {
         const result = this.tail.then(fn);
-        this.tail = result.then(() => undefined, () => undefined);
+        this.tail = result.then(
+            () => undefined,
+            () => undefined,
+        );
         return result;
     }
 
     /** stopAndConfirm must resolve only after the matching Egress is terminal. */
-    public admit(subject: string, stopAndConfirm: () => Promise<boolean>, issueMediaAccess: () => Promise<void>): Promise<void> {
+    public admit(
+        subject: string,
+        stopAndConfirm: () => Promise<boolean>,
+        issueMediaAccess: () => Promise<void>,
+    ): Promise<void> {
         return this.serialize(async () => {
             this.assertAvailable();
             if (this.gate.beforeJoin(subject) === "stop-first") {
@@ -43,7 +50,11 @@ export class RecordingAdmissionCoordinator {
     }
 
     public approve(subject: string): Promise<void> {
-        return this.serialize(() => { this.assertAvailable(); this.gate.approve(subject); return Promise.resolve(); });
+        return this.serialize(() => {
+            this.assertAvailable();
+            this.gate.approve(subject);
+            return Promise.resolve();
+        });
     }
 
     public start(subject: string, startEgress: () => Promise<void>): Promise<void> {
