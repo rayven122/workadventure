@@ -12,15 +12,15 @@ import type { PusherWebSocket } from "../../src/pusher/services/PusherWebSocket"
 describe("SpaceToFrontDispatcher", () => {
     describe("handleMessage", () => {
         it("returns only a valid server barrier for this space", () => {
-            const forwardMessageToSpaceBack = vi.fn();
-            const space = { name: "room", filterType: FilterType.ALL_USERS, forwarder: { forwardMessageToSpaceBack } } as unknown as Space;
+            const forwardShadowBarrier = vi.fn().mockResolvedValue(undefined);
+            const space = { name: "room", filterType: FilterType.ALL_USERS, forwarder: { forwardShadowBarrier } } as unknown as Space;
             const dispatcher = new SpaceToFrontDispatcher(space, new EventProcessor(), () => true);
             const barrier = { spaceName: "room", barrierId: "f438179d-97b5-4f07-95f0-01f8c2903478" };
             dispatcher.handleMessage({ message: { $case: "recordingEvidenceBarrier", recordingEvidenceBarrier: barrier } });
-            expect(forwardMessageToSpaceBack).toHaveBeenCalledWith({ $case: "recordingEvidenceBarrier", recordingEvidenceBarrier: barrier });
+            expect(forwardShadowBarrier).toHaveBeenCalledWith(barrier);
             dispatcher.handleMessage({ message: { $case: "recordingEvidenceBarrier", recordingEvidenceBarrier: { ...barrier, spaceName: "other" } } });
             dispatcher.handleMessage({ message: { $case: "recordingEvidenceBarrier", recordingEvidenceBarrier: { ...barrier, barrierId: "bad" } } });
-            expect(forwardMessageToSpaceBack).toHaveBeenCalledOnce();
+            expect(forwardShadowBarrier).toHaveBeenCalledOnce();
         });
         describe("addSpaceUserMessage", () => {
             it.skip("should throw when the space user already exists", () => {

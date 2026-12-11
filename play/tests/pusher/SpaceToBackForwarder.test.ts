@@ -54,6 +54,32 @@ describe("SpaceToBackForwarder", () => {
             vi.unstubAllEnvs();
         }
     });
+    it("does not send a barrier ahead of a pending membership query", async () => {
+        const write = vi.fn();
+        const connection = mock<BackSpaceConnection>({ write, closed: false });
+        const space = { name: "room", spaceStreamToBackPromise: Promise.resolve(connection) } as unknown as Space;
+        const forwarder = new SpaceToBackForwarder(space, eventProcessor, undefined, () => true);
+        let resolve!: () => void;
+        const pending = new Promise<void>((done) => { resolve = done; });
+        const tracked = (forwarder as unknown as { trackMembership(p: Promise<void>): Promise<void> }).trackMembership(pending);
+        const barrier = forwarder.forwardShadowBarrier({ spaceName: "room", barrierId: "id" });
+        await flushPromises();
+        expect(write).not.toHaveBeenCalled();
+        resolve();
+        await Promise.all([tracked, barrier]);
+        await flushPromises();
+        expect(write.mock.calls[0]?.[0].message.$case).toBe("recordingEvidenceBarrier");
+    });
+    it("does not attest a barrier after an ambiguous membership query", async () => {
+        const write = vi.fn();
+        const connection = mock<BackSpaceConnection>({ write, closed: false });
+        const space = { name: "room", spaceStreamToBackPromise: Promise.resolve(connection) } as unknown as Space;
+        const forwarder = new SpaceToBackForwarder(space, eventProcessor, undefined, () => true);
+        await expect((forwarder as unknown as { trackMembership(p: Promise<void>): Promise<void> }).trackMembership(Promise.reject(new Error("timeout")))).rejects.toThrow();
+        await forwarder.forwardShadowBarrier({ spaceName: "room", barrierId: "id" });
+        await flushPromises();
+        expect(write).not.toHaveBeenCalled();
+    });
     it("rejects client-supplied recording invitations and disconnects", () => {
         const space = mock<Space>({ users: new Map() });
         const forwarder = new SpaceToBackForwarder(space, eventProcessor);

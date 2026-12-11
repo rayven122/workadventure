@@ -26,6 +26,7 @@ const debug = Debug("space-to-back-forwarder");
 
 export interface SpaceToBackForwarderInterface {
     recordingCursor?(connection: object): { spaceName: string; generation: string; sequence: number } | undefined;
+    forwardShadowBarrier?(barrier: { spaceName: string; barrierId: string }): Promise<void>;
     registerUser(client: PusherWebSocket, filterType: FilterType): Promise<void>;
     updateUser(spaceUser: PartialSpaceUser, updateMask: string[]): void;
     unregisterUser(socket: PusherWebSocket): Promise<void>;
@@ -45,6 +46,8 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
     private evidenceConnection: object | undefined;
     private evidenceGeneration = "";
     private evidenceSequence = 0;
+    private readonly pendingMembership = new Set<Promise<unknown>>();
+    private evidenceInvalid = false;
     constructor(
         private readonly _space: Space,
         private readonly eventProcessor: EventProcessor,
@@ -59,6 +62,29 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
             this.evidenceSequence = 0;
         }
         return { spaceName: this._space.name, generation: this.evidenceGeneration, sequence: this.evidenceSequence++ };
+    }
+    /** A membership mutation is registered before its first asynchronous wait.
+     * A rejected or ambiguous query makes this generation unusable as evidence. */
+    private trackMembership<T>(operation: Promise<T>): Promise<T> {
+        this.pendingMembership.add(operation);
+        return operation.then((value) => {
+            this.pendingMembership.delete(operation);
+            return value;
+        }, (error: unknown) => {
+            this.pendingMembership.delete(operation);
+            this.evidenceInvalid = true;
+            throw error;
+        });
+    }
+
+    async forwardShadowBarrier(barrier: { spaceName: string; barrierId: string }): Promise<void> {
+        if (!this.evidenceEnabled() || this.evidenceInvalid || barrier.spaceName !== this._space.name) return;
+        // Recheck after each wait: more membership operations may have begun.
+        while (this.pendingMembership.size) {
+            try { await Promise.all([...this.pendingMembership]); }
+            catch { this.evidenceInvalid = true; return; }
+        }
+        if (!this.evidenceInvalid) this.forwardMessageToSpaceBack({ $case: "recordingEvidenceBarrier", recordingEvidenceBarrier: barrier });
     }
     async registerUser(client: PusherWebSocket, filterType: FilterType): Promise<void> {
         const socketData = client.getUserData();
@@ -122,7 +148,7 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
 
             this._space._localConnectedUser.set(spaceUserId, client);
 
-            await this._space.query.send({
+            await this.trackMembership(this._space.query.send({
                 $case: "addSpaceUserQuery",
                 addSpaceUserQuery: {
                     spaceName: this._space.name,
@@ -131,7 +157,7 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
                     authenticatedSubject: socketData.authenticatedSubject,
                     authenticatedEmail: socketData.authenticatedEmail,
                 },
-            });
+            }));
 
             debug(`${this._space.name} : user add sent ${spaceUser.spaceUserId}`);
         } catch (e) {
@@ -190,14 +216,14 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
         }
 
         try {
-            await this._space.query.send({
+            await this.trackMembership(this._space.query.send({
                 $case: "removeSpaceUserQuery",
                 removeSpaceUserQuery: {
                     spaceName: this._space.name,
                     spaceUserId,
                 },
                 // TODO: we should consider adding an abort signal here
-            });
+            }));
         } finally {
             userData.spaces.delete(this._space.name);
             this._space._localConnectedUser.delete(spaceUserId);
