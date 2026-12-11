@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type {
     FilterType,
     PusherToBackSpaceMessage,
@@ -8,7 +9,6 @@ import { SpaceUser } from "@workadventure/messages";
 import * as Sentry from "@sentry/node";
 import Debug from "debug";
 import { Color } from "@workadventure/shared-utils";
-import { randomUUID } from "node:crypto";
 
 import { clientEventsEmitter } from "../services/ClientEventsEmitter";
 import type { PusherWebSocket } from "../services/PusherWebSocket";
@@ -80,11 +80,15 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
     async forwardShadowBarrier(barrier: { spaceName: string; barrierId: string }): Promise<void> {
         if (!this.evidenceEnabled() || this.evidenceInvalid || barrier.spaceName !== this._space.name) return;
         // Recheck after each wait: more membership operations may have begun.
-        while (this.pendingMembership.size) {
-            try { await Promise.all([...this.pendingMembership]); }
-            catch { this.evidenceInvalid = true; return; }
-        }
+        try { await this.flushMembership(); }
+        catch { this.evidenceInvalid = true; return; }
         if (!this.evidenceInvalid) this.forwardMessageToSpaceBack({ $case: "recordingEvidenceBarrier", recordingEvidenceBarrier: barrier });
+    }
+
+    private async flushMembership(): Promise<void> {
+        if (!this.pendingMembership.size) return;
+        await Promise.all([...this.pendingMembership]);
+        return this.flushMembership();
     }
     async registerUser(client: PusherWebSocket, filterType: FilterType): Promise<void> {
         const socketData = client.getUserData();

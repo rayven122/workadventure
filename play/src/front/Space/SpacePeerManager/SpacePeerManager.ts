@@ -23,11 +23,11 @@ import LL, { locale } from "../../../i18n/i18n-svelte";
 import { gameManager } from "../../Phaser/Game/GameManager";
 import type { Streamable } from "../Streamable";
 import { deriveSwitchStore } from "../../Stores/InterruptorStore";
+import { AutomaticAudioPublisher } from "../../Livekit/AutomaticAudioPublisher";
 import { DefaultCommunicationState } from "./DefaultCommunicationState";
 import { CommunicationMessageType } from "./CommunicationMessageType";
 import { WebRTCState } from "./WebRTCState";
 import { LivekitState } from "./LivekitState";
-import { AutomaticAudioPublisher } from "../../Livekit/AutomaticAudioPublisher";
 
 export const debug = Debug("SpacePeerManager");
 const RECORDER_NAME_TIMEOUT_MS = 5_000;
@@ -167,11 +167,11 @@ export class SpacePeerManager {
         this.rxJsUnsubscribers.push(
             this.space.observePrivateEvent(CommunicationMessageType.AUTOMATIC_AUDIO_INVITATION_MESSAGE).subscribe((message) => {
                 const { recordingId, serverUrl, token } = message.automaticAudioInvitationMessage;
-                void this.automaticAudioPublisher.start(recordingId, serverUrl, token)
+                this.automaticAudioPublisher.start(recordingId, serverUrl, token)
                     .catch(() => console.error("automatic_audio_publisher_start_failed"));
             }),
             this.space.observePrivateEvent(CommunicationMessageType.AUTOMATIC_AUDIO_DISCONNECT_MESSAGE).subscribe((message) => {
-                void this.automaticAudioPublisher.stop(message.automaticAudioDisconnectMessage.recordingId)
+                this.automaticAudioPublisher.stop(message.automaticAudioDisconnectMessage.recordingId)
                     .catch(() => console.error("automatic_audio_publisher_stop_failed"));
             }),
         );
@@ -531,7 +531,7 @@ export class SpacePeerManager {
     }
 
     destroy(): void {
-        void this.automaticAudioPublisher.destroy().catch(() => console.error("automatic_audio_publisher_stop_failed"));
+        this.automaticAudioPublisher.destroy().catch(() => console.error("automatic_audio_publisher_stop_failed"));
         if (this._toFinalizeState) {
             this._toFinalizeState.destroy();
         }
@@ -615,7 +615,7 @@ export class SpacePeerManager {
 
     dispatchStream(mediaStream: MediaStream): void {
         this.currentMediaStream = mediaStream;
-        void this.automaticAudioPublisher.updateStream(mediaStream).catch(() => console.error("automatic_audio_publisher_update_failed"));
+        this.automaticAudioPublisher.updateStream(mediaStream).catch(() => console.error("automatic_audio_publisher_update_failed"));
         this._communicationState.dispatchStream(mediaStream);
     }
 

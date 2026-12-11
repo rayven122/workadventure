@@ -1,8 +1,8 @@
 import type { SubMessage } from "@workadventure/messages";
 import { FilterType, PusherToBackSpaceMessage, SpaceUser } from "@workadventure/messages";
-import { RecordingMembershipShadow } from "../../../back/src/Model/RecordingMembershipShadow";
 import { describe, it, vi, expect } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { RecordingMembershipShadow } from "../../../back/src/Model/RecordingMembershipShadow";
 import type { Space } from "../../src/pusher/models/Space";
 import type { Query } from "../../src/pusher/models/SpaceQuery";
 import { SpaceToBackForwarder } from "../../src/pusher/models/SpaceToBackForwarder";

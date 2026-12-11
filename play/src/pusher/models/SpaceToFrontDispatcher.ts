@@ -147,7 +147,7 @@ export class SpaceToFrontDispatcher implements SpaceToFrontDispatcherInterface, 
                     const barrier = message.message.recordingEvidenceBarrier;
                     if (this.evidenceEnabled() &&
                         barrier.spaceName === this._space.name && /^[0-9a-f-]{36}$/.test(barrier.barrierId)) {
-                        void this._space.forwarder.forwardShadowBarrier?.(barrier).catch(() => {
+                        this._space.forwarder.forwardShadowBarrier?.(barrier).catch(() => {
                             console.error("recording_shadow_barrier_failed");
                         });
                     }
