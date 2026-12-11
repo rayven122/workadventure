@@ -25,6 +25,7 @@ import {
 const debug = Debug("space-to-back-forwarder");
 
 export interface SpaceToBackForwarderInterface {
+    recordingCursor?(connection: object): { spaceName: string; generation: string; sequence: number } | undefined;
     registerUser(client: PusherWebSocket, filterType: FilterType): Promise<void>;
     updateUser(spaceUser: PartialSpaceUser, updateMask: string[]): void;
     unregisterUser(socket: PusherWebSocket): Promise<void>;
@@ -50,6 +51,15 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
         private readonly _clientEventsEmitter = clientEventsEmitter,
         private readonly evidenceEnabled = () => process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true",
     ) {}
+    recordingCursor(connection: object): { spaceName: string; generation: string; sequence: number } | undefined {
+        if (!this.evidenceEnabled()) return undefined;
+        if (this.evidenceConnection !== connection) {
+            this.evidenceConnection = connection;
+            this.evidenceGeneration = randomUUID();
+            this.evidenceSequence = 0;
+        }
+        return { spaceName: this._space.name, generation: this.evidenceGeneration, sequence: this.evidenceSequence++ };
+    }
     async registerUser(client: PusherWebSocket, filterType: FilterType): Promise<void> {
         const socketData = client.getUserData();
         const spaceUserId = socketData.spaceUserId;
@@ -239,15 +249,7 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
                 const isMembership = kind === "leaveSpaceMessage" ||
                     kind === "updateSpaceUserMessage" || kind === "syncSpaceUsersMessage" ||
                     query === "addSpaceUserQuery" || query === "removeSpaceUserQuery";
-                let recordingMembershipCursor: { spaceName: string; generation: string; sequence: number } | undefined;
-                if (this.evidenceEnabled() && isMembership) {
-                    if (this.evidenceConnection !== spaceStreamToBack) {
-                        this.evidenceConnection = spaceStreamToBack;
-                        this.evidenceGeneration = randomUUID();
-                        this.evidenceSequence = 0;
-                    }
-                    recordingMembershipCursor = { spaceName: this._space.name, generation: this.evidenceGeneration, sequence: this.evidenceSequence++ };
-                }
+                const recordingMembershipCursor = isMembership ? this.recordingCursor(spaceStreamToBack) : undefined;
                 spaceStreamToBack.write(
                     {
                         message: pusherToBackSpaceMessage,

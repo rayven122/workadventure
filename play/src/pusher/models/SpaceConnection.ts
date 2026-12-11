@@ -229,6 +229,7 @@ export class SpaceConnection implements SpaceConnectionInterface {
         spaceStreamToBackPromise
             .then((spaceStreamToBack) => {
                 spaceStreamToBack.write({
+                    recordingMembershipCursor: space.forwarder?.recordingCursor?.(spaceStreamToBack),
                     message: {
                         $case: "joinSpaceMessage",
                         joinSpaceMessage: {

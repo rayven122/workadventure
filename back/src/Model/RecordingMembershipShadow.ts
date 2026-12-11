@@ -4,9 +4,11 @@
  * the connection ends. Reconnect creates a fresh observer, never a continuation.
  */
 export class RecordingMembershipShadow {
+    private closed = false;
     private readonly spaces = new Map<string, { generation: string; next: number; invalid: boolean }>();
 
     observe(space: string, cursor: { spaceName: string; generation: string; sequence: number } | undefined): boolean {
+        if (this.closed) return false;
         let current = this.spaces.get(space);
         if (!current) {
             current = { generation: cursor?.generation ?? "", next: 0, invalid: false };
@@ -20,4 +22,7 @@ export class RecordingMembershipShadow {
         current.next++;
         return true;
     }
+
+    /** Closing a transport invalidates every cursor of that generation. */
+    close(): void { this.closed = true; }
 }

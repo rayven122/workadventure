@@ -44,7 +44,8 @@ const spaceManager = {
                 if (process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true") {
                     const data = message.message;
                     let evidenceSpace: string | undefined;
-                    if (data.$case === "leaveSpaceMessage") evidenceSpace = data.leaveSpaceMessage.spaceName;
+                    if (data.$case === "joinSpaceMessage") evidenceSpace = data.joinSpaceMessage.spaceName;
+                    else if (data.$case === "leaveSpaceMessage") evidenceSpace = data.leaveSpaceMessage.spaceName;
                     else if (data.$case === "updateSpaceUserMessage") evidenceSpace = data.updateSpaceUserMessage.spaceName;
                     else if (data.$case === "syncSpaceUsersMessage") evidenceSpace = data.syncSpaceUsersMessage.spaceName;
                     else if (data.$case === "spaceQueryMessage" &&
@@ -145,11 +146,13 @@ const spaceManager = {
             }
         })
             .on("error", (e) => {
+                membershipShadow.close();
                 console.error("Error on watchSpace", e);
                 Sentry.captureException(e);
                 socketManager.handleUnwatchAllSpaces(pusher);
             })
             .on("end", () => {
+                membershipShadow.close();
                 socketManager.handleUnwatchAllSpaces(pusher);
                 pusher.end();
                 debug("watchSpace => ended %s", pusher.id);
