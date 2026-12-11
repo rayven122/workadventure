@@ -146,9 +146,9 @@ export class LiveKitService {
             // Note: everyone can publish in Livekit, moderation is handled at application level. If a user should
             // not have published, its VideoBox will never be visible by anyone anyway.
             canPublish: true,
-            canSubscribe: true,
+            canSubscribe: !recordingOnly,
             roomJoin: true,
-            canPublishSources: [
+            canPublishSources: recordingOnly ? [TrackSource.MICROPHONE] : [
                 TrackSource.CAMERA,
                 TrackSource.MICROPHONE,
                 TrackSource.SCREEN_SHARE,

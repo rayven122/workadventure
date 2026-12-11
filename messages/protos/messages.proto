@@ -1241,6 +1241,8 @@ message PrivateSpaceEvent {
     UnblockUserMessage unblockUserMessage = 21;
     MeetingConnectionRestartMessage meetingConnectionRestartMessage = 22;
     RecordingUnexpectedlyStoppedPrivateMessage recordingUnexpectedlyStoppedMessage = 23;
+    AutomaticAudioInvitationMessage automaticAudioInvitationMessage = 24;
+    AutomaticAudioDisconnectMessage automaticAudioDisconnectMessage = 25;
   }
 }
 
@@ -1268,6 +1270,16 @@ message LivekitInvitationMessage {
 }
 
 message LivekitDisconnectMessage {
+}
+
+message AutomaticAudioInvitationMessage {
+  string recordingId = 1;
+  string token = 2;
+  string serverUrl = 3;
+}
+
+message AutomaticAudioDisconnectMessage {
+  string recordingId = 1;
 }
 
 message SpaceMessage {

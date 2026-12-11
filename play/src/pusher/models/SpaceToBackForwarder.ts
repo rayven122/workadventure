@@ -313,11 +313,18 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
     }
 
     sendPrivateEvent(event: PrivateEventFrontToPusher, senderSocket: SocketData): void {
-        const senderSpaceUser = this._space.users.get(senderSocket.spaceUserId);
-
         if (!event.spaceEvent?.event) {
             throw new Error("Event is required in spaceEvent");
         }
+
+        // Only the back may issue recording-room credentials. Forwarding this
+        // message from a participant would let them redirect another user's mic.
+        if (event.spaceEvent.event.$case === "automaticAudioInvitationMessage" ||
+            event.spaceEvent.event.$case === "automaticAudioDisconnectMessage") {
+            throw new Error("Server-only private event");
+        }
+
+        const senderSpaceUser = this._space.users.get(senderSocket.spaceUserId);
 
         const processedEvent = this.eventProcessor.processPrivateEvent(event.spaceEvent.event, senderSpaceUser);
 

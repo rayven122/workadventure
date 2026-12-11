@@ -77,6 +77,8 @@ describe("LiveKitService", () => {
         const payload = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());
         expect(payload.video.room).toBe(access.getRoomName());
         expect(payload.sub).toBe("one");
+        expect(payload.video.canSubscribe).toBe(false);
+        expect(payload.video.canPublishSources).toEqual(["microphone"]);
         expect(payload.exp - payload.nbf).toBeGreaterThan(0);
         expect(payload.exp - payload.nbf).toBeLessThanOrEqual(30);
     });

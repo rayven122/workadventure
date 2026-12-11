@@ -34,11 +34,18 @@ describe("dedicated audio room", () => {
         const f = setup();
         await f.driver.start(members, recordingId, f.journal);
         expect(f.space.dispatchPrivateEvent).toHaveBeenCalledTimes(2);
+        expect(f.space.dispatchPrivateEvent.mock.calls[0][0].spaceEvent.event).toEqual({
+            $case: "automaticAudioInvitationMessage",
+            automaticAudioInvitationMessage: { recordingId, token: "token", serverUrl: "wss://livekit.invalid" },
+        });
         expect(f.journal.room.mock.invocationCallOrder[0]).toBeLessThan(f.livekit.createRoom.mock.invocationCallOrder[0]);
         expect(f.journal.started).toHaveBeenCalledOnce();
         expect(f.livekit.confirmRecordingRoomParticipants).toHaveBeenCalledOnce();
         expect(f.livekit.startRecording.mock.calls[0][3]).toBe(recordingId);
         await f.driver.stop({ quarantine: true });
+        expect(f.space.dispatchPrivateEvent.mock.calls[2][0].spaceEvent.event).toEqual({
+            $case: "automaticAudioDisconnectMessage", automaticAudioDisconnectMessage: { recordingId },
+        });
         expect(f.livekit.stopRecording).toHaveBeenCalledWith("egress-1");
         expect(f.livekit.confirmRecordingStopped).toHaveBeenCalledOnce();
         expect(f.driver.getFinalArtifact()?.sourceKey).toBe(`quarantine/${recordingId}.mp4`);
@@ -51,6 +58,8 @@ describe("dedicated audio room", () => {
         const f = setup();
         f.livekit.confirmRecordingRoomParticipants.mockRejectedValue(new Error("different"));
         await expect(f.driver.start(members, recordingId, f.journal)).rejects.toThrow("audio_room_membership_unverified");
+        expect(f.space.dispatchPrivateEvent.mock.calls.slice(-2).every((call) =>
+            call[0].spaceEvent.event.$case === "automaticAudioDisconnectMessage")).toBe(true);
         expect(f.livekit.startRecording).not.toHaveBeenCalled();
         expect(f.livekit.deleteRecordingRoomAndConfirm).toHaveBeenCalledOnce();
     });

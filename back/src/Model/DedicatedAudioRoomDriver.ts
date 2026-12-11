@@ -14,6 +14,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
     private recordingId: string | undefined;
     private finalArtifact: FinalAudioArtifact | undefined;
     private transferred: { sha256: string; key: string; bytes: number } | undefined;
+    private invited: string[] = [];
     constructor(
         private readonly space: ICommunicationSpace,
         private readonly livekit: LiveKitService,
@@ -47,9 +48,10 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
                 const member = participants[i];
                 if (!user || !member || this.resolveUser(member.spaceUserId, member.subject)?.uuid !== user.uuid) throw new Error("audio_membership_changed");
                 const token = await this.livekit.generateRecordingRoomToken(access, user);
+                this.invited.push(user.spaceUserId);
                 this.space.dispatchPrivateEvent({ spaceName: this.space.getSpaceName(), receiverUserId: user.spaceUserId,
-                    senderUserId: user.spaceUserId, spaceEvent: { event: { $case: "livekitInvitationMessage",
-                        livekitInvitationMessage: { token, serverUrl: this.livekit.getLivekitFrontendUrl() } } } });
+                    senderUserId: user.spaceUserId, spaceEvent: { event: { $case: "automaticAudioInvitationMessage",
+                        automaticAudioInvitationMessage: { recordingId, token, serverUrl: this.livekit.getLivekitFrontendUrl() } } } });
             }
             let ready = false;
             for (let i = 0; i < 15; i++) {
@@ -71,6 +73,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
             await journal.started(room, result.egressId);
             this.started = true;
         } catch (error) {
+            this.disconnectPublishers(recordingId);
             access.close();
             if (this.egressId) {
                 // If Egress returned an identity but failed our checks, stop it
@@ -101,6 +104,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         const egressId = this.egressId;
         const recordingId = this.recordingId;
         if (!access || !egressId || !recordingId || !this.started) throw new Error("audio_egress_identity_unavailable");
+        this.disconnectPublishers(recordingId);
         const room = access.getRoomName();
         await access.shutdown(async () => {
             await this.livekit.stopRecording(egressId);
@@ -121,5 +125,16 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         this.egressId = undefined;
         this.recordingId = undefined;
         this.started = false;
+    }
+
+    private disconnectPublishers(recordingId: string): void {
+        for (const spaceUserId of this.invited) {
+            try {
+                this.space.dispatchPrivateEvent({ spaceName: this.space.getSpaceName(), receiverUserId: spaceUserId,
+                    senderUserId: spaceUserId, spaceEvent: { event: { $case: "automaticAudioDisconnectMessage",
+                        automaticAudioDisconnectMessage: { recordingId } } } });
+            } catch { /* room deletion and Egress shutdown must still be attempted */ }
+        }
+        this.invited = [];
     }
 }

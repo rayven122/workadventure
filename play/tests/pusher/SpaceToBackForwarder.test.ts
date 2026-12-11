@@ -7,6 +7,7 @@ import type { Query } from "../../src/pusher/models/SpaceQuery";
 import { SpaceToBackForwarder } from "../../src/pusher/models/SpaceToBackForwarder";
 import type { SpaceToFrontDispatcher } from "../../src/pusher/models/SpaceToFrontDispatcher";
 import type { BackSpaceConnection } from "../../src/pusher/models/Websocket/SocketData";
+import type { SocketData } from "../../src/pusher/models/Websocket/SocketData";
 import { eventProcessor } from "../../src/pusher/models/eventProcessorInit";
 import type { PusherWebSocket } from "../../src/pusher/services/PusherWebSocket";
 
@@ -15,6 +16,19 @@ vi.mock("../../src/pusher/enums/EnvironmentVariable", () => import("./mocks/push
 //TODO : see if there are not too many repetitions in the tests
 const flushPromises = () => new Promise(setImmediate);
 describe("SpaceToBackForwarder", () => {
+    it("rejects client-supplied recording invitations and disconnects", () => {
+        const space = mock<Space>({ users: new Map() });
+        const forwarder = new SpaceToBackForwarder(space, eventProcessor);
+        const sender = mock<SocketData>({ spaceUserId: "attacker" });
+        expect(() => forwarder.sendPrivateEvent({ spaceName: "room", receiverUserId: "victim", spaceEvent: {
+            event: { $case: "automaticAudioInvitationMessage", automaticAudioInvitationMessage: {
+                recordingId: "id", serverUrl: "wss://attacker.invalid", token: "token",
+            } },
+        } }, sender)).toThrow("Server-only private event");
+        expect(() => forwarder.sendPrivateEvent({ spaceName: "room", receiverUserId: "victim", spaceEvent: {
+            event: { $case: "automaticAudioDisconnectMessage", automaticAudioDisconnectMessage: { recordingId: "id" } },
+        } }, sender)).toThrow("Server-only private event");
+    });
     describe("registerUser", () => {
         it("should throw an error if the user is already added", async () => {
             const mockSocket = mock<PusherWebSocket>({
