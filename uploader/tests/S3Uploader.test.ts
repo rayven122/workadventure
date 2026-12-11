@@ -9,7 +9,7 @@ import {uploadMultipleFilesTest, uploadSingleFileTest} from "./UploaderTestCommo
 import startTestServer from "./startTestServer";
 import isPortReachable from "./utils/isPortReachable";
 
-const MINIO_IMAGE = "minio/minio:RELEASE.2025-09-07T16-13-09Z";
+const MINIO_IMAGE = process.env.MINIO_TEST_IMAGE ?? "minio/minio:RELEASE.2025-09-07T16-13-09Z";
 const MINIO_ACCESS_KEY = "fake-access-key";
 const MINIO_SECRET_KEY = "fake-secret";
 const TEST_BUCKET = "storage-bucket";
