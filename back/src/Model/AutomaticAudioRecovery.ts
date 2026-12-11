@@ -23,7 +23,7 @@ export class AutomaticAudioRecovery {
         private readonly rooms: Pick<RoomServiceClient, "deleteRoom" | "listRooms">,
         private readonly request: typeof fetch = fetch,
         private readonly now: () => number = () => Math.floor(Date.now() / 1000),
-        private readonly wait: () => Promise<void> = () => new Promise((resolve) => setTimeout(resolve, 1_000)),
+        private readonly wait: () => Promise<void> = () => new Promise((resolve) => { setTimeout(resolve, 1_000); }),
         private readonly access?: { clientId: string; clientSecret: string },
     ) {
         const base = new URL(origin);
@@ -40,44 +40,52 @@ export class AutomaticAudioRecovery {
         // List errors abort the whole run. Absence or ambiguity is never used as
         // evidence of termination and does not trigger a claim.
         const candidates = await this.egress.listEgress();
-        for (const row of rows) {
-            const matches = candidates.filter((candidate) => this.matches(row, candidate));
-            if (matches.length !== 1 || !matches[0]) { result.unresolved++; continue; }
-            const candidate = matches[0];
-            let claim: z.infer<typeof claimed>;
-            try {
-                claim = claimed.parse(await this.post({ kind: "claim", recordingHash: row.recordingHash, sequence: row.sequence, occurredAt: row.occurredAt }));
-            } catch { result.unresolved++; continue; }
-            if (claim.session.recordingHash !== row.recordingHash || claim.session.roomHash !== row.roomHash ||
-                claim.session.egressHash !== row.egressHash || claim.session.sequence !== row.sequence || claim.session.occurredAt < row.occurredAt) {
-                result.unresolved++; continue;
-            }
-            result.claimed++;
-            try {
-                if (active.has(candidate.status)) await this.egress.stopEgress(candidate.egressId);
-                let stopped = false;
-                for (let attempt = 0; attempt < 15; attempt++) {
-                    const checked = await this.egress.listEgress({ egressId: candidate.egressId });
-                    if (checked.length === 1 && checked[0]?.egressId === candidate.egressId && checked[0]?.roomName === candidate.roomName && terminal.has(checked[0].status)) {
-                        stopped = true;
-                        break;
-                    }
-                    await this.wait();
-                }
-                if (!stopped) { result.unresolved++; continue; }
-                // A lost started ACK leaves no Egress hash in D1. Stop it but
-                // do not settle: this case still requires manual reconciliation.
-                if (!row.roomHash || !row.egressHash) { result.unresolved++; continue; }
-                await this.rooms.deleteRoom(candidate.roomName);
-                const remaining = await this.rooms.listRooms([candidate.roomName]);
-                if (remaining.some((item) => item.name === candidate.roomName)) { result.unresolved++; continue; }
-                const settled = await this.post({ kind: "settle", recordingHash: row.recordingHash, roomHash: row.roomHash,
-                    egressHash: row.egressHash, sequence: claim.session.sequence, occurredAt: claim.session.occurredAt, claimId: claim.claimId });
-                if (!settled || typeof settled !== "object" || !("status" in settled) || settled.status !== "settled") { result.unresolved++; continue; }
-                result.stopped++;
-            } catch { result.unresolved++; }
-        }
+        await rows.reduce(async (previous, row) => {
+            await previous;
+            await this.recover(row, candidates, result);
+        }, Promise.resolve());
         return result;
+    }
+
+    private async recover(
+        row: z.infer<typeof session>,
+        candidates: EgressInfo[],
+        result: { claimed: number; stopped: number; unresolved: number },
+    ): Promise<void> {
+        const matches = candidates.filter((candidate) => this.matches(row, candidate));
+        if (matches.length !== 1 || !matches[0]) { result.unresolved++; return; }
+        const candidate = matches[0];
+        let claim: z.infer<typeof claimed>;
+        try {
+            claim = claimed.parse(await this.post({ kind: "claim", recordingHash: row.recordingHash, sequence: row.sequence, occurredAt: row.occurredAt }));
+        } catch { result.unresolved++; return; }
+        if (claim.session.recordingHash !== row.recordingHash || claim.session.roomHash !== row.roomHash ||
+            claim.session.egressHash !== row.egressHash || claim.session.sequence !== row.sequence || claim.session.occurredAt < row.occurredAt) {
+            result.unresolved++; return;
+        }
+        result.claimed++;
+        try {
+            if (active.has(candidate.status)) await this.egress.stopEgress(candidate.egressId);
+            if (!await this.confirmStopped(candidate, 15)) { result.unresolved++; return; }
+            // A lost started ACK leaves no Egress hash in D1. Stop it but
+            // do not settle: this case still requires manual reconciliation.
+            if (!row.roomHash || !row.egressHash) { result.unresolved++; return; }
+            await this.rooms.deleteRoom(candidate.roomName);
+            const remaining = await this.rooms.listRooms([candidate.roomName]);
+            if (remaining.some((item) => item.name === candidate.roomName)) { result.unresolved++; return; }
+            const settled = await this.post({ kind: "settle", recordingHash: row.recordingHash, roomHash: row.roomHash,
+                egressHash: row.egressHash, sequence: claim.session.sequence, occurredAt: claim.session.occurredAt, claimId: claim.claimId });
+            if (!settled || typeof settled !== "object" || !("status" in settled) || settled.status !== "settled") { result.unresolved++; return; }
+            result.stopped++;
+        } catch { result.unresolved++; }
+    }
+
+    private async confirmStopped(candidate: EgressInfo, remaining: number): Promise<boolean> {
+        const checked = await this.egress.listEgress({ egressId: candidate.egressId });
+        if (checked.length === 1 && checked[0]?.egressId === candidate.egressId && checked[0]?.roomName === candidate.roomName && terminal.has(checked[0].status)) return true;
+        if (remaining <= 1) return false;
+        await this.wait();
+        return this.confirmStopped(candidate, remaining - 1);
     }
 
     private matches(row: z.infer<typeof session>, candidate: EgressInfo): boolean {

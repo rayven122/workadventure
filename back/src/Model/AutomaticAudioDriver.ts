@@ -14,7 +14,7 @@ export class AutomaticAudioDriver implements AudioLifecycleDriver {
         private readonly recordings: IRecordingManager,
         private readonly resolveUser: (spaceUserId: string, subject: string) => SpaceUser | undefined,
         private readonly confirmStopped: (egressId: string) => Promise<boolean>,
-        private readonly wait: () => Promise<void> = () => new Promise((resolve) => setTimeout(resolve, 1_000)),
+        private readonly wait: () => Promise<void> = () => new Promise((resolve) => { setTimeout(resolve, 1_000); }),
     ) {}
 
     async start(participants: readonly AudioParticipant[]): Promise<void> {
@@ -36,14 +36,18 @@ export class AutomaticAudioDriver implements AudioLifecycleDriver {
         const egressId = this.egressId;
         if (!egressId) throw new Error("audio_egress_identity_unavailable");
         await this.recordings.stopRecordingByServer();
-        for (let attempt = 0; attempt < 15; attempt++) {
-            if (await this.confirmStopped(egressId)) {
-                this.egressId = undefined;
-                return;
-            }
-            await this.wait();
+        if (await this.confirmStop(egressId, 15)) {
+            this.egressId = undefined;
+            return;
         }
         // The lifecycle will stay failed; an operator must reconcile this ID.
         throw new Error("audio_egress_stop_unconfirmed");
+    }
+
+    private async confirmStop(egressId: string, remaining: number): Promise<boolean> {
+        if (await this.confirmStopped(egressId)) return true;
+        if (remaining <= 1) return false;
+        await this.wait();
+        return this.confirmStop(egressId, remaining - 1);
     }
 }
