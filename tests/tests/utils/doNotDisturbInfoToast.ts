@@ -6,7 +6,8 @@ import type { Page } from "@playwright/test";
  * No-op if the toast is not shown before the microphone is in visible state.
  */
 export async function dismissNoBrowserSoundInfoToast(page: Page, timeoutMs: number = 5_000): Promise<void> {
-    await page.addLocatorHandler(page.getByTestId("audio-playback-retry"), async (retryButton) => {
+    const retryButton = page.getByTestId("audio-playback-retry");
+    const dismiss = async () => {
         try {
             // The toast can start disappearing as the AudioContext resumes, so do not wait for stable actionability.
             // eslint-disable-next-line playwright/no-force-option
@@ -17,5 +18,10 @@ export async function dismissNoBrowserSoundInfoToast(page: Page, timeoutMs: numb
             }
             throw e;
         }
-    });
+    };
+
+    await page.addLocatorHandler(retryButton, dismiss);
+    if (await retryButton.isVisible().catch(() => false)) {
+        await dismiss();
+    }
 }
