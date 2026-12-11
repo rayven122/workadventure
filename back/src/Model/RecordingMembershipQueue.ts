@@ -8,7 +8,10 @@ export class RecordingMembershipQueue {
     private pending = 0;
     private closed = false;
 
-    constructor(private readonly onInvalid: () => void, private readonly limit = 128) {
+    constructor(
+        private readonly onInvalid: () => void,
+        private readonly limit = 128,
+    ) {
         if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("membership_queue_limit_invalid");
     }
 
@@ -28,12 +31,23 @@ export class RecordingMembershipQueue {
         // Start an idle queue synchronously, preserving the existing handling
         // order for unrelated traffic that may follow on the same stream.
         const result = startNow ? execute() : this.tail.then(execute);
-        this.tail = result.then(() => undefined, () => { this.close(); }).finally(() => { this.pending--; });
+        this.tail = result
+            .then(
+                () => undefined,
+                () => {
+                    this.close();
+                },
+            )
+            .finally(() => {
+                this.pending--;
+            });
         return result;
     }
 
     /** An ordered barrier is valid only if the producer has also fenced its stream. */
-    barrier(operation: () => Promise<void>): Promise<void> { return this.enqueue(operation); }
+    barrier(operation: () => Promise<void>): Promise<void> {
+        return this.enqueue(operation);
+    }
 
     close(): void {
         if (this.closed) return;

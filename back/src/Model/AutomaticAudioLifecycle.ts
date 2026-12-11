@@ -5,9 +5,16 @@
  * sufficient. This component alone does not establish snapshot authenticity.
  */
 export type AudioParticipant = { spaceUserId: string; subject: string; email?: string };
-export type AudioRecordingJournal = { room(roomName: string): Promise<void>; started(roomName: string, egressId: string): Promise<void> };
+export type AudioRecordingJournal = {
+    room(roomName: string): Promise<void>;
+    started(roomName: string, egressId: string): Promise<void>;
+};
 export interface AudioLifecycleDriver {
-    start(participants: readonly AudioParticipant[], recordingId?: string, journal?: AudioRecordingJournal): Promise<void>;
+    start(
+        participants: readonly AudioParticipant[],
+        recordingId?: string,
+        journal?: AudioRecordingJournal,
+    ): Promise<void>;
     /** Point-in-time check only. It is not a complete participant history. */
     verifyRunning?(): Promise<void>;
     /** Resolves only after Egress has stopped. Membership changes quarantine the
@@ -43,8 +50,12 @@ export class AutomaticAudioLifecycle {
         this.closed = true;
         const operation = this.pending.then(async () => {
             if (this.activeKey !== undefined) {
-                try { await this.driver.stop({ quarantine: true }); }
-                catch (error) { this.failed = true; throw error; }
+                try {
+                    await this.driver.stop({ quarantine: true });
+                } catch (error) {
+                    this.failed = true;
+                    throw error;
+                }
                 this.activeKey = undefined;
             }
         });
@@ -58,7 +69,8 @@ export class AutomaticAudioLifecycle {
         const ids = new Set<string>();
         const subjects = new Set<string>();
         const valid = members.every((member) => {
-            if (!member.spaceUserId || !member.subject || ids.has(member.spaceUserId) || subjects.has(member.subject)) return false;
+            if (!member.spaceUserId || !member.subject || ids.has(member.spaceUserId) || subjects.has(member.subject))
+                return false;
             ids.add(member.spaceUserId);
             subjects.add(member.subject);
             return true;

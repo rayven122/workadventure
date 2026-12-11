@@ -30,8 +30,14 @@ export class RecordingMembershipHistory {
         const emails = new Set<string>();
         for (const member of members) {
             const email = member.email?.toLowerCase() ?? "";
-            if (!member.spaceUserId || !/^user:[A-Za-z0-9_.:@+-]{1,195}$/.test(member.subject) ||
-                !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || incoming.has(member.spaceUserId) || subjects.has(member.subject) || emails.has(email)) {
+            if (
+                !member.spaceUserId ||
+                !/^user:[A-Za-z0-9_.:@+-]{1,195}$/.test(member.subject) ||
+                !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+                incoming.has(member.spaceUserId) ||
+                subjects.has(member.subject) ||
+                emails.has(email)
+            ) {
                 this.invalid = true;
                 throw new Error("membership_history_unproven");
             }
@@ -56,18 +62,35 @@ export class RecordingMembershipHistory {
         this.lastAt = at;
     }
 
-    invalidate(): void { this.invalid = true; }
+    invalidate(): void {
+        this.invalid = true;
+    }
 
     /** Clamp candidate intervals to the exact Egress file boundaries. */
     finish(startedAt: number, endedAt: number): Interval[] {
-        if (this.invalid || this.finished || !Number.isSafeInteger(startedAt) || !Number.isSafeInteger(endedAt) ||
-            startedAt < 0 || endedAt <= startedAt || this.lastAt > endedAt) {
+        if (
+            this.invalid ||
+            this.finished ||
+            !Number.isSafeInteger(startedAt) ||
+            !Number.isSafeInteger(endedAt) ||
+            startedAt < 0 ||
+            endedAt <= startedAt ||
+            this.lastAt > endedAt
+        ) {
             this.invalid = true;
             throw new Error("membership_history_unproven");
         }
         this.finished = true;
-        const intervals = [...this.closed, ...[...this.active.values()].map((member) => ({ ...member, leftAt: endedAt }))];
-        return intervals.map((value) => ({ ...value, joinedAt: Math.max(value.joinedAt, startedAt), leftAt: Math.min(value.leftAt, endedAt) }))
+        const intervals = [
+            ...this.closed,
+            ...[...this.active.values()].map((member) => ({ ...member, leftAt: endedAt })),
+        ];
+        return intervals
+            .map((value) => ({
+                ...value,
+                joinedAt: Math.max(value.joinedAt, startedAt),
+                leftAt: Math.min(value.leftAt, endedAt),
+            }))
             .filter((value) => value.joinedAt < value.leftAt);
     }
 }

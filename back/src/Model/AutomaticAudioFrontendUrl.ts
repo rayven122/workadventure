@@ -4,7 +4,8 @@ export function automaticAudioFrontendUrl(value: string | undefined): string | u
     if (!value) return undefined;
     try {
         const url = new URL(value);
-        if (url.protocol !== "wss:" || !url.hostname || url.username || url.password || url.search || url.hash) return undefined;
+        if (url.protocol !== "wss:" || !url.hostname || url.username || url.password || url.search || url.hash)
+            return undefined;
         return url.toString();
     } catch {
         return undefined;

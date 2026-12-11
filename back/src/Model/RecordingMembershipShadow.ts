@@ -14,8 +14,15 @@ export class RecordingMembershipShadow {
             current = { generation: cursor?.generation ?? "", next: 0, invalid: false };
             this.spaces.set(space, current);
         }
-        if (current.invalid || !cursor || cursor.spaceName !== space || !/^[0-9a-f-]{36}$/.test(cursor.generation) ||
-            cursor.generation !== current.generation || !Number.isSafeInteger(cursor.sequence) || cursor.sequence !== current.next) {
+        if (
+            current.invalid ||
+            !cursor ||
+            cursor.spaceName !== space ||
+            !/^[0-9a-f-]{36}$/.test(cursor.generation) ||
+            cursor.generation !== current.generation ||
+            !Number.isSafeInteger(cursor.sequence) ||
+            cursor.sequence !== current.next
+        ) {
             current.invalid = true;
             return false;
         }
@@ -36,5 +43,7 @@ export class RecordingMembershipShadow {
     }
 
     /** Closing a transport invalidates every cursor of that generation. */
-    close(): void { this.closed = true; }
+    close(): void {
+        this.closed = true;
+    }
 }
