@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 /**
  * When the audio context is still suspended, the "no browser sound" info toast may appear with an
@@ -12,6 +12,7 @@ export async function dismissNoBrowserSoundInfoToast(page: Page, timeoutMs: numb
             // The toast can start disappearing as the AudioContext resumes, so do not wait for stable actionability.
             // eslint-disable-next-line playwright/no-force-option
             await retryButton.click({ force: true, timeout: timeoutMs });
+            await expect(retryButton).toBeHidden({ timeout: timeoutMs });
         } catch (e) {
             if (page.isClosed() || (await retryButton.isHidden().catch(() => true))) {
                 return;
