@@ -1,5 +1,6 @@
 import type { SubMessage } from "@workadventure/messages";
-import { FilterType, SpaceUser } from "@workadventure/messages";
+import { FilterType, PusherToBackSpaceMessage, SpaceUser } from "@workadventure/messages";
+import { RecordingMembershipShadow } from "../../../back/src/Model/RecordingMembershipShadow";
 import { describe, it, vi, expect } from "vitest";
 import { mock } from "vitest-mock-extended";
 import type { Space } from "../../src/pusher/models/Space";
@@ -33,6 +34,12 @@ describe("SpaceToBackForwarder", () => {
             const two = write1.mock.calls[1]?.[0].recordingMembershipCursor;
             expect(one).toMatchObject({ spaceName: "room", sequence: 0 });
             expect(two).toMatchObject({ spaceName: "room", generation: one.generation, sequence: 1 });
+            const receiver = new RecordingMembershipShadow();
+            const decode = (n: number) => PusherToBackSpaceMessage.decode(PusherToBackSpaceMessage.encode(write1.mock.calls[n]?.[0]).finish());
+            expect(receiver.observe("room", decode(0).recordingMembershipCursor)).toBe(true);
+            expect(receiver.observe("room", decode(1).recordingMembershipCursor)).toBe(true);
+            const missing = new RecordingMembershipShadow();
+            expect(missing.observe("room", decode(1).recordingMembershipCursor)).toBe(false);
             space.spaceStreamToBackPromise = Promise.resolve(second);
             forwarder.forwardMessageToSpaceBack(event);
             await flushPromises();
