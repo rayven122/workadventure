@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
     allowedRecordingSources,
     AutomaticAudioPublisher,
+    recordingIceServers,
     type AudioPublisherRoom,
 } from "../../src/front/Livekit/AutomaticAudioPublisher";
 
@@ -33,6 +34,28 @@ describe("AutomaticAudioPublisher", () => {
             "audio_publisher_invalid",
         );
         expect(room.connect).not.toHaveBeenCalled();
+    });
+    it("connects through the invited Cloudflare relay only (OPS-294)", async () => {
+        const room = createRoom();
+        const publisher = new AutomaticAudioPublisher(() => room);
+        await publisher.start("id", "wss://example.invalid", "token", [
+            { urls: ["stun:stun.cloudflare.com:3478"], username: "", credential: "" },
+            {
+                urls: ["turn:turn.cloudflare.com:3478?transport=udp", "turn:relay.example.com:3478"],
+                username: "u",
+                credential: "c",
+            },
+            { urls: ["turn:relay.example.com:3478"], username: "u", credential: "c" },
+        ]);
+        expect(room.connect).toHaveBeenCalledWith("wss://example.invalid", "token", [
+            { urls: ["stun:stun.cloudflare.com:3478"] },
+            { urls: ["turn:turn.cloudflare.com:3478?transport=udp"], username: "u", credential: "c" },
+        ]);
+        await publisher.stop("id");
+        expect(recordingIceServers(undefined)).toEqual([]);
+        expect(
+            recordingIceServers([{ urls: ["turn:turn.cloudflare.com:3478"], username: "", credential: "" }]),
+        ).toEqual([]);
     });
     it("publishes only the microphone to a separate room, and does not stop the source track", async () => {
         const room = createRoom();
