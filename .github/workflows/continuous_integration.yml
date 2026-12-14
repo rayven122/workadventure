@@ -8,6 +8,10 @@ on:
       - master
       - develop
   pull_request:
+  # GitHub may occasionally fail to enqueue a pull_request event.  Keep an
+  # explicit, non-deploying recovery path so the exact PR ref can still be
+  # verified without pushing to a protected branch.
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
