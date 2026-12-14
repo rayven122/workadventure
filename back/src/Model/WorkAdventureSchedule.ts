@@ -73,6 +73,7 @@ export class WorkAdventureScheduleClient {
         serviceOrigin: string,
         private readonly key: string,
         private readonly request: typeof fetch = fetch,
+        private readonly access?: { clientId: string; clientSecret: string },
     ) {
         this.origin = new URL(serviceOrigin);
         if (
@@ -92,7 +93,15 @@ export class WorkAdventureScheduleClient {
         const url = new URL("/v2/workadventure/schedules", this.origin);
         url.searchParams.set("map", normalizedMapUrl);
         const response = await this.request(url, {
-            headers: { authorization: `Bearer ${this.key}` },
+            headers: {
+                authorization: `Bearer ${this.key}`,
+                ...(this.access
+                    ? {
+                          "CF-Access-Client-Id": this.access.clientId,
+                          "CF-Access-Client-Secret": this.access.clientSecret,
+                      }
+                    : {}),
+            },
             redirect: "error",
             signal: AbortSignal.timeout(10_000),
         });

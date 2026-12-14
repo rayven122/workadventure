@@ -40,7 +40,11 @@ describe("WorkAdventure scheduled recording", () => {
             expect(requestedUrl).toBe(
                 "https://meetings.rayven.cloud/v2/workadventure/schedules?map=https%3A%2F%2Foffice.rayven.cloud%2F%7E%2Frayven-office%2Frayven-office.wam",
             );
-            expect(init?.headers).toEqual({ authorization: "Bearer test-key-with-at-least-thirty-two-bytes" });
+            expect(init?.headers).toEqual({
+                authorization: "Bearer test-key-with-at-least-thirty-two-bytes",
+                "CF-Access-Client-Id": "test-client-id",
+                "CF-Access-Client-Secret": "test-client-secret",
+            });
             return Promise.resolve(Response.json({
                 items: [
                     {
@@ -57,6 +61,7 @@ describe("WorkAdventure scheduled recording", () => {
             "https://meetings.rayven.cloud/",
             "test-key-with-at-least-thirty-two-bytes",
             request,
+            { clientId: "test-client-id", clientSecret: "test-client-secret" },
         );
         await expect(client.list(location.mapUrl)).resolves.toMatchObject([{ entry: "start", moveTo: "345,196" }]);
         await expect(client.list(`${location.mapUrl}#start`)).rejects.toThrow("workadventure_schedule_map_invalid");
