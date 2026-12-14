@@ -155,6 +155,35 @@ describe("automatic audio journal", () => {
             .rejects.toThrow("audio_receipt_invalid");
     });
 
+    it("treats the ledger's coverage_partial answer to a release as final (OPS-290)", async () => {
+        const run = async (missing: string[] | undefined) => {
+            const request = vi.fn<typeof fetch>(async (url, init) => {
+                const { payload } = await jwtVerify(String(init?.body), new TextEncoder().encode(key), {
+                    algorithms: ["HS256"], issuer: "rayven-workadventure-recording", audience: "rayven-meetings-workadventure", currentDate: new Date(now * 1000),
+                });
+                if (String(url).endsWith("/release")) return Response.json({ error: "coverage_partial" }, { status: 409 });
+                return Response.json({ recordingId: payload.recordingId, sequence: payload.sequence, status: payload.kind === "closed" ? "closed" : "recording" });
+            });
+            const journal = new AutomaticAudioJournal("https://mtg.example/", key, "room", request, () => now);
+            journal.bindSchedule({ scheduleId: "12345678-1234-4123-8123-123456789abc", scheduleKey: "c".repeat(64) });
+            await journal.intent(members);
+            const room = "rayven-recording-12345678-1234-4123-8123-123456789abc";
+            await journal.room(room);
+            await journal.started(room, "EG_123");
+            const output = { sha256: "a".repeat(64), key: audioTargetKey(journal.recordingId), bytes: 5 };
+            await journal.closed("EG_123", output);
+            if (missing) journal.bindCoverage(missing);
+            return journal.releaseQuarantinedReceipt({ startedAt: now - 10, endedAt: now - 1, participants: [
+                { subject: "user:one", joinedAt: now - 10, leftAt: now - 1, authenticated: true },
+                { subject: "user:two", joinedAt: now - 10, leftAt: now - 1, authenticated: true },
+            ] }, output);
+        };
+        await expect(run(["user:two"])).resolves.toBe("partial");
+        // Without a partial coverage of its own, the same answer is not accepted.
+        await expect(run([])).rejects.toThrow("audio_release_unconfirmed");
+        await expect(run(undefined)).rejects.toThrow("audio_release_unconfirmed");
+    });
+
     it("omits coverage when it was never bound (OPS-290)", async () => {
         const requests: Record<string, unknown>[] = [];
         const request = vi.fn<typeof fetch>(async (url, init) => {

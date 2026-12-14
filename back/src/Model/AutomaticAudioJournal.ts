@@ -331,16 +331,25 @@ export class AutomaticAudioJournal {
         output: MediaOutput,
         video?: MediaOutput,
         screen?: MediaOutput,
-    ): Promise<void> {
+    ): Promise<"released" | "partial"> {
         if (!this.schedule) throw new Error("audio_release_unscheduled");
         const response = await this.submit(
             "/v2/workadventure/release",
             await this.createReceipt(proof, output, video, screen),
         );
+        // OPS-290: a partial recording is staged for administrators and never published.
+        // The ledger answers 409 coverage_partial; that is final, not a failure to retry.
+        if (response.status === 409 && this.missing && this.missing.length > 0) {
+            const body: unknown = await response.json().catch(() => undefined);
+            if (body && typeof body === "object" && "error" in body && body.error === "coverage_partial")
+                return "partial";
+            throw new Error("audio_release_unconfirmed");
+        }
         if (!response.ok) throw new Error("audio_release_unconfirmed");
         const ack: unknown = await response.json();
         if (!ack || typeof ack !== "object" || !("status" in ack) || ack.status !== "released")
             throw new Error("audio_release_unconfirmed");
+        return "released";
     }
 
     private submit(path: string, token: string): Promise<Response> {
