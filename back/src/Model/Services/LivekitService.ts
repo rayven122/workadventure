@@ -207,8 +207,8 @@ export class LiveKitService {
     }
 
     /** Point-in-time verification only; this is not complete membership history. */
-    async confirmRecordingRoomParticipants(access: RecordingRoomAccess): Promise<void> {
-        await access.confirmInitialParticipants(async (name) => {
+    async confirmRecordingRoomParticipants(access: RecordingRoomAccess): Promise<Set<string>> {
+        return access.confirmInitialParticipants(async (name) => {
             const participants = await this.roomServiceClient.listParticipants(getLivekitRoomName(name));
             return participants.map((participant) => ({
                 identity: participant.identity,

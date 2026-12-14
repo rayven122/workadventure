@@ -44,9 +44,14 @@ describe("RecordingRoomAccess", () => {
             { identity: "a", metadata: JSON.stringify({ userId: "a", uuid: "one" }), active: true },
             { identity: "b", metadata: JSON.stringify({ userId: "b", uuid: "two" }), active: true },
         ];
-        await expect(room.confirmInitialParticipants(async () => list)).resolves.toBeUndefined();
-        await expect(room.confirmInitialParticipants(async () => list.slice(0, 1))).rejects.toThrow("differ");
-        await expect(room.confirmInitialParticipants(async () => [list[0], { ...list[1], active: false }])).rejects.toThrow("differ");
+        await expect(room.confirmInitialParticipants(async () => list)).resolves.toEqual(new Set(["a", "b"]));
+        // OPS-290: someone who could not connect is absent, not an error.
+        await expect(room.confirmInitialParticipants(async () => list.slice(0, 1))).resolves.toEqual(new Set(["a"]));
+        await expect(room.confirmInitialParticipants(async () => [list[0], { ...list[1], active: false }])).resolves.toEqual(new Set(["a"]));
+        await expect(room.confirmInitialParticipants(async () => [])).resolves.toEqual(new Set());
+        const stranger = { identity: "c", metadata: JSON.stringify({ userId: "c", uuid: "three" }), active: true };
+        await expect(room.confirmInitialParticipants(async () => [list[0], stranger])).rejects.toThrow("differ");
+        await expect(room.confirmInitialParticipants(async () => [...list, stranger])).rejects.toThrow("differ");
         await expect(room.confirmInitialParticipants(async () => [list[0], { ...list[1], metadata: "{}" }])).rejects.toThrow("differ");
         await expect(room.confirmInitialParticipants(async () => [list[0], list[0]])).rejects.toThrow("differ");
     });

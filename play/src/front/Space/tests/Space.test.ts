@@ -236,13 +236,47 @@ describe("Space test", () => {
                 recordingId: "id",
                 serverUrl: "wss://example.test",
                 token: "token",
+                iceServers: [],
             },
         });
         send({ $case: "automaticAudioDisconnectMessage", automaticAudioDisconnectMessage: { recordingId: "id" } });
         expect(audioRecordingMocks.peerDispatch).toHaveBeenCalledWith(stream);
-        expect(audioRecordingMocks.start).toHaveBeenCalledWith("id", "wss://example.test", "token");
+        expect(audioRecordingMocks.start).toHaveBeenCalledWith("id", "wss://example.test", "token", []);
         expect(audioRecordingMocks.stop).toHaveBeenCalledWith("id");
         expect(audioRecordingMocks.peerDestroy).not.toHaveBeenCalled();
+        space.spacePeerManager.destroy();
+    });
+
+    it("tells the person when this browser cannot join the recording room (OPS-290)", async () => {
+        const unavailable = vi
+            .spyOn(recordingStore, "showAutomaticRecordingUnavailable")
+            .mockImplementation(() => undefined);
+        const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        audioRecordingMocks.start.mockRejectedValueOnce(new Error("could not connect"));
+        const space = await Space.create(
+            "recording-unavailable-test",
+            FilterType.ALL_USERS,
+            defaultRoomConnectionMock,
+            defaultPropertiesToSync,
+            signal,
+            { metadata: new Map() },
+        );
+        space.dispatchPrivateMessage({
+            spaceName: "recording-unavailable-test",
+            sender: createSpaceUser({ spaceUserId: "user" }),
+            spaceEvent: {
+                event: {
+                    $case: "automaticAudioInvitationMessage",
+                    automaticAudioInvitationMessage: {
+                        recordingId: "id",
+                        serverUrl: "wss://example.test",
+                        token: "token",
+                    },
+                },
+            },
+        } as never);
+        await vi.waitFor(() => expect(unavailable).toHaveBeenCalledOnce());
+        expect(error).toHaveBeenCalledWith("automatic_audio_publisher_start_failed");
         space.spacePeerManager.destroy();
     });
 

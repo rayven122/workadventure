@@ -37,6 +37,8 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             resolveSchedule?: () => Promise<RecordingSchedule | undefined>;
             /** Create the admin-only ledger meeting when the receipt is not released. */
             allowStage?: boolean;
+            /** OPS-290: subjects who never reached the recording room. */
+            getMissingSubjects?: () => string[] | undefined;
         } = {},
     ) {}
 
@@ -84,6 +86,7 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             await this.driver.start(participants, journal.recordingId, {
                 room: (name) => journal.room(name),
                 started: (name, id) => journal.started(name, id),
+                uploadCredentials: (media) => journal.uploadCredentials(media),
             });
         } catch (error) {
             // A failed start may still have created an Egress remotely. It is
@@ -219,6 +222,8 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             // checks Access identity and the active ATS directory.
             const video = this.media.getTransferredVideo?.();
             const screen = video ? this.media.getTransferredScreen?.() : undefined;
+            const missing = this.media.getMissingSubjects?.();
+            if (missing) journal.bindCoverage(missing);
             if (eligible && proof && !this.evidencePoisoned)
                 await journal.sendQuarantinedReceipt(proof, output, video, screen);
             if (eligible && proof && !this.evidencePoisoned) {

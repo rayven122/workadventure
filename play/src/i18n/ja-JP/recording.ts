@@ -28,6 +28,9 @@ const recording: DeepPartial<Translation["recording"]> = {
         downloadFailedNotification: "録画のダウンロードに失敗しました",
         recordingComplete: "録画が完了しました",
         recordingIsInProgress: "録画が進行中です",
+        automaticRecordingUnavailable: "この会議は録音中ですが、あなたの声と映像は録れていません。",
+        automaticRecordingUnavailableDesc:
+            "録音用のサーバーにつながりませんでした。社外からは Cloudflare WARP をつないで、会議に入り直してください。",
         unexpectedlyStoppedNotification: "録画が予期せず停止しました",
         recordingSaved: "録画が正常に保存されました。",
         howToAccess: "録画にアクセスするには:",

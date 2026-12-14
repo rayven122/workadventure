@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { SignJWT } from "jose";
-import type { AudioParticipant } from "./AutomaticAudioLifecycle";
+import type { AudioParticipant, UploadCredentials, UploadMedia } from "./AutomaticAudioLifecycle";
 import { audioTargetKey, mediaTargetKey } from "./AutomaticAudioArtifact";
 
 type JournalKind = "intent" | "members" | "room" | "started" | "heartbeat" | "dirty" | "closed";
@@ -13,6 +13,40 @@ function validMedia(media: MediaOutput, key: string): boolean {
     return (
         media.key === key && /^[a-f0-9]{64}$/.test(media.sha256) && Number.isSafeInteger(media.bytes) && media.bytes > 0
     );
+}
+/** OPS-289: strict shape check of the ledger's upload-credentials response. */
+function parseUploadCredentials(body: unknown, now: number): UploadCredentials {
+    const text = (value: unknown, max: number): value is string =>
+        typeof value === "string" && value.length > 0 && value.length <= max;
+    if (!body || typeof body !== "object") throw new Error("audio_upload_credentials_invalid");
+    const value = body as Record<string, unknown>;
+    const expiresAt = typeof value.expiresAt === "string" ? Date.parse(value.expiresAt) / 1000 : NaN;
+    const keys = value.keys;
+    if (
+        !text(value.accessKeyId, 200) ||
+        !text(value.secretAccessKey, 200) ||
+        !text(value.sessionToken, 8192) ||
+        !text(value.bucket, 63) ||
+        !text(value.endpoint, 200) ||
+        !text(value.region, 32) ||
+        !Number.isFinite(expiresAt) ||
+        expiresAt <= now + 60 ||
+        expiresAt > now + 7 * 24 * 3600 ||
+        !keys ||
+        typeof keys !== "object" ||
+        Object.entries(keys).some(([kind, key]) => !["audio", "video", "screen"].includes(kind) || !text(key, 200))
+    )
+        throw new Error("audio_upload_credentials_invalid");
+    return {
+        accessKeyId: value.accessKeyId,
+        secretAccessKey: value.secretAccessKey,
+        sessionToken: value.sessionToken,
+        expiresAt: Math.floor(expiresAt),
+        bucket: value.bucket,
+        endpoint: value.endpoint,
+        region: value.region,
+        keys,
+    };
 }
 export type QuarantinedAudioProof = {
     startedAt: number;
@@ -37,6 +71,8 @@ export class AutomaticAudioJournal {
     private roomHash: string | undefined;
     private egressId: string | undefined;
     private schedule: RecordingSchedule | undefined;
+    /** OPS-290: subjects who never reached the recording room; undefined until bound. */
+    private missing: string[] | undefined;
     private pending: Promise<void> = Promise.resolve();
 
     constructor(
@@ -67,6 +103,21 @@ export class AutomaticAudioJournal {
      * Bind the reservation before the durable intent. Without one the receipt v3
      * omits both schedule fields, and the ledger keeps the recording admin-only.
      */
+    /**
+     * OPS-290: bind who could not be recorded before the receipt is created. The receipt
+     * then carries coverage, and the ledger never shows a partial recording as complete.
+     */
+    bindCoverage(missing: readonly string[]): void {
+        if (
+            this.state !== "closed" ||
+            this.missing ||
+            new Set(missing).size !== missing.length ||
+            missing.some((subject) => !/^user:[A-Za-z0-9_.:@+-]{1,195}$/.test(subject))
+        )
+            throw new Error("audio_journal_coverage_invalid");
+        this.missing = [...missing];
+    }
+
     bindSchedule(schedule: RecordingSchedule): void {
         if (
             this.state !== "new" ||
@@ -194,6 +245,45 @@ export class AutomaticAudioJournal {
         });
     }
 
+    /**
+     * OPS-289: ask the ledger for short-lived R2 credentials that cover only this
+     * recording's own objects (PutObject and HeadObject). The office never holds an
+     * R2 key. The response is a secret: it is validated here and never logged.
+     */
+    async uploadCredentials(media: readonly UploadMedia[]): Promise<UploadCredentials> {
+        if (this.state !== "recording" && this.state !== "dirty") throw new Error("audio_upload_credentials_state");
+        const wanted = [...new Set(media)];
+        if (
+            wanted.length !== media.length ||
+            !wanted.includes("audio") ||
+            wanted.some((kind) => !["audio", "video", "screen"].includes(kind)) ||
+            (wanted.includes("screen") && !wanted.includes("video"))
+        )
+            throw new Error("audio_upload_credentials_media");
+        const at = this.now();
+        const token = await new SignJWT({ kind: "upload-credentials", recordingId: this.recordingId, media: wanted })
+            .setProtectedHeader({ alg: "HS256" })
+            .setIssuer("rayven-workadventure-recording")
+            .setAudience("rayven-meetings-workadventure")
+            .setJti(randomUUID())
+            .setIssuedAt(at)
+            .setExpirationTime(at + 60)
+            .sign(new TextEncoder().encode(this.signingKey));
+        const response = await this.submit("/v2/workadventure/upload-credentials", token);
+        if (response.status !== 200) throw new Error("audio_upload_credentials_unavailable");
+        const body: unknown = await response.json();
+        const credentials = parseUploadCredentials(body, at);
+        const expected: Partial<Record<UploadMedia, string>> = {
+            audio: audioTargetKey(this.recordingId),
+            ...(wanted.includes("video") ? { video: mediaTargetKey(this.recordingId, "video") } : {}),
+            ...(wanted.includes("screen") ? { screen: mediaTargetKey(this.recordingId, "screen") } : {}),
+        };
+        const keys = Object.entries(credentials.keys);
+        if (keys.length !== wanted.length || keys.some(([kind, key]) => expected[kind as UploadMedia] !== key))
+            throw new Error("audio_upload_credentials_invalid");
+        return credentials;
+    }
+
     /** Send a completed proof only to the quarantine endpoint. It never grants ACLs. */
     async sendQuarantinedReceipt(
         proof: QuarantinedAudioProof,
@@ -241,16 +331,25 @@ export class AutomaticAudioJournal {
         output: MediaOutput,
         video?: MediaOutput,
         screen?: MediaOutput,
-    ): Promise<void> {
+    ): Promise<"released" | "partial"> {
         if (!this.schedule) throw new Error("audio_release_unscheduled");
         const response = await this.submit(
             "/v2/workadventure/release",
             await this.createReceipt(proof, output, video, screen),
         );
+        // OPS-290: a partial recording is staged for administrators and never published.
+        // The ledger answers 409 coverage_partial; that is final, not a failure to retry.
+        if (response.status === 409 && this.missing && this.missing.length > 0) {
+            const body: unknown = await response.json().catch(() => undefined);
+            if (body && typeof body === "object" && "error" in body && body.error === "coverage_partial")
+                return "partial";
+            throw new Error("audio_release_unconfirmed");
+        }
         if (!response.ok) throw new Error("audio_release_unconfirmed");
         const ack: unknown = await response.json();
         if (!ack || typeof ack !== "object" || !("status" in ack) || ack.status !== "released")
             throw new Error("audio_release_unconfirmed");
+        return "released";
     }
 
     private submit(path: string, token: string): Promise<Response> {
@@ -310,6 +409,16 @@ export class AutomaticAudioJournal {
             )
         )
             throw new Error("audio_receipt_invalid");
+        // OPS-290: everyone missing must be a participant of this receipt.
+        const subjects = new Set(proof.participants.map((participant) => participant.subject));
+        if (this.missing?.some((subject) => !subjects.has(subject))) throw new Error("audio_receipt_invalid");
+        const coverage = this.missing
+            ? {
+                  participants: subjects.size,
+                  recorded: subjects.size - this.missing.length,
+                  missing: [...this.missing],
+              }
+            : undefined;
         return new SignJWT({
             version: 3,
             recordingId: this.recordingId,
@@ -323,6 +432,7 @@ export class AutomaticAudioJournal {
             membershipComplete: true,
             stoppedCleanly: true,
             ...(this.schedule ? { scheduleId: this.schedule.scheduleId, scheduleKey: this.schedule.scheduleKey } : {}),
+            ...(coverage ? { coverage } : {}),
             media: {
                 audio: { sha256: output.sha256, bytes: output.bytes },
                 ...(video ? { video: { sha256: video.sha256, bytes: video.bytes, format: "mp4" } } : {}),

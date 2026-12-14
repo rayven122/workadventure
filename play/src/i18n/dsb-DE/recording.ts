@@ -28,6 +28,9 @@ const recording: DeepPartial<Translation["recording"]> = {
         downloadFailedNotification: "Ześěgnjenje nagraśa njejo se raźiło",
         recordingComplete: "Nagraśe dokóncone",
         recordingIsInProgress: "Nagraśe běžy",
+        automaticRecordingUnavailable: "This meeting is being recorded, but your voice and video are not.",
+        automaticRecordingUnavailableDesc:
+            "Your browser could not reach the recording server. Outside the office, connect Cloudflare WARP and rejoin the meeting.",
         unexpectedlyStoppedNotification: "Nagraśe jo se njewócakowanje zastajiło",
         recordingSaved: "Wašo nagraśe jo se wuspěšnje składowało.",
         howToAccess: "Aby pśistup k wašym nagraśam:",

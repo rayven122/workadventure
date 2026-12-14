@@ -1272,10 +1272,18 @@ message LivekitInvitationMessage {
 message LivekitDisconnectMessage {
 }
 
+/** OPS-294: a short-lived TURN relay for this one recording; absent unless TURN is configured. */
+message AutomaticAudioIceServer {
+  repeated string urls = 1;
+  string username = 2;
+  string credential = 3;
+}
+
 message AutomaticAudioInvitationMessage {
   string recordingId = 1;
   string token = 2;
   string serverUrl = 3;
+  repeated AutomaticAudioIceServer iceServers = 4;
 }
 
 message AutomaticAudioDisconnectMessage {
