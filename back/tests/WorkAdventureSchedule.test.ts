@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import { slugifyJitsiRoomName } from "@workadventure/shared-utils/src/Jitsi/slugify";
 import {
     matchScheduledWorkAdventureRoom,
+    resolveScheduledWorkAdventureRoom,
     WorkAdventureScheduleClient,
     workAdventureScheduleKey,
 } from "../src/Model/WorkAdventureSchedule";
@@ -32,6 +34,31 @@ describe("WorkAdventure scheduled recording", () => {
         expect(matchScheduledWorkAdventureRoom([schedule], { ...location, moveTo: "346,196" }, 150)).toBeUndefined();
         expect(matchScheduledWorkAdventureRoom([schedule, schedule], location, 150)).toBeUndefined();
         expect(matchScheduledWorkAdventureRoom([schedule], location, 201)).toBeUndefined();
+    });
+
+    it("resolves a reservation only from the trusted WAM area and LiveKit space", () => {
+        const schedule = {
+            scheduleId: "12345678-1234-4123-8123-123456789abc",
+            entry: "start",
+            moveTo: "345,196",
+            startsAt: 100,
+            endsAt: 200,
+        };
+        const roomUrl = "https://office.rayven.cloud/~/rayven-office/rayven-office.wam";
+        const area = {
+            id: "morning-room",
+            name: "朝会",
+            x: 340,
+            y: 190,
+            width: 10,
+            height: 10,
+            properties: [{ type: "livekitRoomProperty", id: "livekit-property", roomName: "morning" }],
+        };
+        const spaceName = slugifyJitsiRoomName("morning", roomUrl);
+        const resolved = resolveScheduledWorkAdventureRoom([schedule], [area], roomUrl, location.mapUrl, spaceName, 150);
+        expect(resolved).toMatchObject({ scheduleId: schedule.scheduleId, location });
+        expect(resolveScheduledWorkAdventureRoom([schedule, schedule], [area], roomUrl, location.mapUrl, spaceName, 150)).toBeUndefined();
+        expect(resolveScheduledWorkAdventureRoom([schedule], [area], roomUrl, location.mapUrl, "untrusted-space", 150)).toBeUndefined();
     });
 
     it("sends only the canonical map URL and rejects malformed schedule responses", async () => {
