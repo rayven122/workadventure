@@ -78,8 +78,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         this.metadata = new Map<string, unknown>();
         const journalUrl = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_URL;
         const journalKey = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_KEY;
-        const journalClientId = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_CF_CLIENT_ID;
-        const journalClientSecret = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_CF_CLIENT_SECRET;
+        const journalClientId = process.env.MEETINGS_CF_ACCESS_CLIENT_ID;
+        const journalClientSecret = process.env.MEETINGS_CF_ACCESS_CLIENT_SECRET;
         const frontendUrl = automaticAudioFrontendUrl(process.env.RAYVEN_AUTO_AUDIO_LIVEKIT_FRONTEND_URL);
         const transfer = createAutomaticAudioTransfer(process.env);
         const enabled =
