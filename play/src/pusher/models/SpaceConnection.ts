@@ -238,6 +238,7 @@ export class SpaceConnection implements SpaceConnectionInterface {
                             filterType: space.filterType,
                             propertiesToSync: space.getPropertiesToSync(),
                             world: space.world,
+                            roomUrl: typeof space.roomUrl === "string" ? space.roomUrl : "",
                         },
                     },
                 });

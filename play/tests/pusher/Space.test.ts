@@ -342,6 +342,7 @@ describe("SpaceConnection", () => {
 
             expect(mockWriteFunction).toHaveBeenCalledOnce();
             expect(mockWriteFunction).toHaveBeenCalledWith({
+                recordingMembershipCursor: undefined,
                 message: {
                     $case: "joinSpaceMessage",
                     joinSpaceMessage: {
@@ -349,6 +350,7 @@ describe("SpaceConnection", () => {
                         filterType: FilterType.ALL_USERS,
                         world: "world",
                         propertiesToSync: [],
+                        roomUrl: "",
                     },
                 },
             });

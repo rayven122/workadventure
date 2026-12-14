@@ -49,3 +49,11 @@ export function audioTargetKey(recordingId: string): string {
     const hex = createHash("sha256").update(`workadventure-recording\0${recordingId}`).digest("hex").slice(0, 32);
     return `audio/${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}.m4a`;
 }
+
+/** Stable, private media locations shared with the meetings ledger receipt v3. */
+export function mediaTargetKey(recordingId: string, kind: "video" | "screen"): string {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(recordingId))
+        throw new Error("audio_recording_identity_invalid");
+    const hex = createHash("sha256").update(`workadventure-recording\0${recordingId}`).digest("hex").slice(0, 32);
+    return `${kind}/${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}.mp4`;
+}

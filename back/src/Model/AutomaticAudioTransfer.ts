@@ -7,7 +7,28 @@ import { join } from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
-import { audioTargetKey, type FinalAudioArtifact } from "./AutomaticAudioArtifact";
+import { audioTargetKey, mediaTargetKey, type FinalAudioArtifact } from "./AutomaticAudioArtifact";
+
+/** Transfers an already-isolated MP4 without re-encoding, using immutable R2 writes. */
+export async function transferAutomaticVideo(options: {
+    source: S3Client; sourceBucket: string; destination: S3Client; destinationBucket: string;
+    recordingId: string; sourceKey: string; bytes: number; kind: "video" | "screen";
+}): Promise<{ sha256: string; key: string; bytes: number }> {
+    const { source, destination, sourceBucket, destinationBucket, recordingId, sourceKey, bytes, kind } = options;
+    if (!sourceBucket || !destinationBucket || sourceBucket === destinationBucket || !sourceKey.startsWith("quarantine/") || !Number.isSafeInteger(bytes) || bytes <= 0 || bytes > 2 * 1024 ** 3)
+        throw new Error("video_transfer_config_invalid");
+    const input = await source.send(new GetObjectCommand({ Bucket: sourceBucket, Key: sourceKey }));
+    if (!(input.Body instanceof Readable) || (input.ContentLength !== undefined && input.ContentLength !== bytes)) throw new Error("video_source_invalid");
+    const chunks: Buffer[] = []; let received = 0;
+    for await (const chunk of input.Body) { const value = Buffer.from(chunk); received += value.length; if (received > bytes) throw new Error("video_source_size_mismatch"); chunks.push(value); }
+    if (received !== bytes) throw new Error("video_source_size_mismatch");
+    const body = Buffer.concat(chunks); const sha = createHash("sha256").update(body).digest(); const checksum = sha.toString("base64"); const key = mediaTargetKey(recordingId, kind);
+    try { await destination.send(new PutObjectCommand({ Bucket: destinationBucket, Key: key, Body: body, ContentLength: bytes, ContentType: "video/mp4", ChecksumSHA256: checksum, IfNoneMatch: "*" })); }
+    catch (error) { const head = await destination.send(new HeadObjectCommand({ Bucket: destinationBucket, Key: key, ChecksumMode: "ENABLED" })); if (head.ContentLength !== bytes || head.ChecksumSHA256 !== checksum) throw error; }
+    const head = await destination.send(new HeadObjectCommand({ Bucket: destinationBucket, Key: key, ChecksumMode: "ENABLED" }));
+    if (head.ContentLength !== bytes || head.ChecksumSHA256 !== checksum) throw new Error("video_destination_checksum_mismatch");
+    return { sha256: sha.toString("hex"), key, bytes };
+}
 
 /** Encode in a private temporary directory; never log file names or audio data. */
 export function encodeAutomaticAudio(input: string, output: string): Promise<void> {

@@ -70,6 +70,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         private _spaceUpdatedSubject = clientEventsEmitter.spaceUpdatedSubject,
         private readonly isVerifiedBubbleMember: (uuid: string) => boolean = () => false,
         isVerifiedBubble = false,
+        isScheduledRecording = false,
     ) {
         this.name = name;
         this.users = new Map<SpacesWatcher, Map<SpaceUser["spaceUserId"], SpaceUser>>();
@@ -78,14 +79,15 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         this.metadata = new Map<string, unknown>();
         const journalUrl = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_URL;
         const journalKey = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_KEY;
-        const journalClientId = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_CF_CLIENT_ID;
-        const journalClientSecret = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_CF_CLIENT_SECRET;
+        const journalClientId = process.env.MEETINGS_CF_ACCESS_CLIENT_ID;
+        const journalClientSecret = process.env.MEETINGS_CF_ACCESS_CLIENT_SECRET;
         const frontendUrl = automaticAudioFrontendUrl(process.env.RAYVEN_AUTO_AUDIO_LIVEKIT_FRONTEND_URL);
         const transfer = createAutomaticAudioTransfer(process.env);
         const enabled =
             process.env.RAYVEN_AUTO_AUDIO_ENABLED === "true" &&
             process.env.RAYVEN_AUTO_AUDIO_ONLY === "true" &&
             process.env.RAYVEN_AUTO_AUDIO_DEDICATED_ROOM === "true" &&
+            isScheduledRecording &&
             isVerifiedBubble &&
             Boolean(journalUrl && journalKey && journalClientId && journalClientSecret) &&
             Boolean(LIVEKIT_HOST && LIVEKIT_API_KEY && LIVEKIT_API_SECRET && PLAY_URL && frontendUrl && transfer);

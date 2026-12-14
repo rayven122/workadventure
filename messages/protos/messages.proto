@@ -1743,6 +1743,9 @@ message JoinSpaceMessage{
   repeated string propertiesToSync = 2;
   FilterType filterType = 3;
   string world = 5;
+  // Server-established WorkAdventure room URL. Back rechecks it against the WAM
+  // and the space name before it can enable scheduled recording.
+  string roomUrl = 6;
 }
 
 enum FilterType{

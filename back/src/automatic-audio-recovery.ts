@@ -9,8 +9,8 @@ async function main(): Promise<number> {
     const livekitSecret = process.env.LIVEKIT_API_SECRET;
     const origin = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_URL;
     const recoveryKey = process.env.RAYVEN_AUTO_AUDIO_RECOVERY_KEY;
-    const clientId = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_CF_CLIENT_ID;
-    const clientSecret = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_CF_CLIENT_SECRET;
+    const clientId = process.env.MEETINGS_CF_ACCESS_CLIENT_ID;
+    const clientSecret = process.env.MEETINGS_CF_ACCESS_CLIENT_SECRET;
     if (
         !host ||
         !livekitKey ||

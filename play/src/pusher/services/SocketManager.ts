@@ -484,6 +484,9 @@ export class SocketManager implements ZoneEventListener {
                 this._spaceConnection,
                 client.getUserData().world,
                 propertiesToSync,
+                undefined,
+                undefined,
+                client.getUserData().roomId,
             );
 
             this.spaces.set(spaceName, space);
