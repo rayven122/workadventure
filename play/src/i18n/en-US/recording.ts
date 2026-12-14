@@ -27,6 +27,9 @@ const recording: BaseTranslation = {
         downloadFailedNotification: "Failed to download recording",
         recordingComplete: "Recording complete",
         recordingIsInProgress: "Recording is in progress",
+        automaticRecordingUnavailable: "This meeting is being recorded, but your voice and video are not.",
+        automaticRecordingUnavailableDesc:
+            "Your browser could not reach the recording server. Outside the office, connect Cloudflare WARP and rejoin the meeting.",
         unexpectedlyStoppedNotification: "Recording stopped unexpectedly",
         recordingSaved: "Your recording has been saved successfully.",
         howToAccess: "To access your recordings:",

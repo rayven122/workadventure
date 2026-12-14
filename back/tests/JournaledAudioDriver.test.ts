@@ -6,7 +6,7 @@ const members = [{ spaceUserId: "a", subject: "user:a", email: "a@example.test" 
 const output = { sha256: "a".repeat(64), key: "audio/test.m4a", bytes: 5 };
 
 function setup() {
-    const journal = { scheduled: true, bindSchedule: vi.fn(), stageQuarantinedReceipt: vi.fn().mockResolvedValue(undefined), sendQuarantinedReceipt: vi.fn().mockResolvedValue(undefined), releaseQuarantinedReceipt: vi.fn().mockResolvedValue(undefined), intent: vi.fn().mockResolvedValue(undefined), members: vi.fn().mockResolvedValue(undefined), heartbeat: vi.fn().mockResolvedValue(undefined), dirty: vi.fn().mockResolvedValue(undefined), closed: vi.fn().mockResolvedValue(undefined) };
+    const journal = { scheduled: true, bindSchedule: vi.fn(), bindCoverage: vi.fn(), stageQuarantinedReceipt: vi.fn().mockResolvedValue(undefined), sendQuarantinedReceipt: vi.fn().mockResolvedValue(undefined), releaseQuarantinedReceipt: vi.fn().mockResolvedValue(undefined), intent: vi.fn().mockResolvedValue(undefined), members: vi.fn().mockResolvedValue(undefined), heartbeat: vi.fn().mockResolvedValue(undefined), dirty: vi.fn().mockResolvedValue(undefined), closed: vi.fn().mockResolvedValue(undefined) };
     const driver = { start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined),
         verifyRunning: vi.fn().mockResolvedValue(undefined) };
     const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal, () => "egress", () => 0, () => output);
@@ -170,6 +170,20 @@ describe("journaled automatic audio", () => {
         expect(withVideo.stageQuarantinedReceipt).toHaveBeenCalledWith(proof, output, video, screen);
         const withoutVideo = await run(false);
         expect(withoutVideo.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output, undefined, undefined);
+    });
+
+    it("binds who was not recorded before sending the receipt (OPS-290)", async () => {
+        const { journal, driver } = setup();
+        journal.scheduled = false;
+        const proof = { startedAt: 10, endedAt: 20, participants: [{ subject: "user:a", joinedAt: 10, leftAt: 20, authenticated: true as const }] };
+        const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal,
+            () => "egress", () => 0, () => output, async () => proof, async () => undefined, true, true, true,
+            { getMissingSubjects: () => ["user:b"], allowStage: true });
+        await wrapped.start(members);
+        await wrapped.stop({ quarantine: true });
+        expect(journal.bindCoverage).toHaveBeenCalledWith(["user:b"]);
+        expect(journal.bindCoverage.mock.invocationCallOrder[0]).toBeLessThan(journal.sendQuarantinedReceipt.mock.invocationCallOrder[0]);
+        expect(journal.closed.mock.invocationCallOrder[0]).toBeLessThan(journal.bindCoverage.mock.invocationCallOrder[0]);
     });
 
     it("binds a resolved reservation before the intent and releases it (OPS-275)", async () => {

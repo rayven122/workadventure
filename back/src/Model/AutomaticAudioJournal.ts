@@ -71,6 +71,8 @@ export class AutomaticAudioJournal {
     private roomHash: string | undefined;
     private egressId: string | undefined;
     private schedule: RecordingSchedule | undefined;
+    /** OPS-290: subjects who never reached the recording room; undefined until bound. */
+    private missing: string[] | undefined;
     private pending: Promise<void> = Promise.resolve();
 
     constructor(
@@ -101,6 +103,21 @@ export class AutomaticAudioJournal {
      * Bind the reservation before the durable intent. Without one the receipt v3
      * omits both schedule fields, and the ledger keeps the recording admin-only.
      */
+    /**
+     * OPS-290: bind who could not be recorded before the receipt is created. The receipt
+     * then carries coverage, and the ledger never shows a partial recording as complete.
+     */
+    bindCoverage(missing: readonly string[]): void {
+        if (
+            this.state !== "closed" ||
+            this.missing ||
+            new Set(missing).size !== missing.length ||
+            missing.some((subject) => !/^user:[A-Za-z0-9_.:@+-]{1,195}$/.test(subject))
+        )
+            throw new Error("audio_journal_coverage_invalid");
+        this.missing = [...missing];
+    }
+
     bindSchedule(schedule: RecordingSchedule): void {
         if (
             this.state !== "new" ||
@@ -314,16 +331,25 @@ export class AutomaticAudioJournal {
         output: MediaOutput,
         video?: MediaOutput,
         screen?: MediaOutput,
-    ): Promise<void> {
+    ): Promise<"released" | "partial"> {
         if (!this.schedule) throw new Error("audio_release_unscheduled");
         const response = await this.submit(
             "/v2/workadventure/release",
             await this.createReceipt(proof, output, video, screen),
         );
+        // OPS-290: a partial recording is staged for administrators and never published.
+        // The ledger answers 409 coverage_partial; that is final, not a failure to retry.
+        if (response.status === 409 && this.missing && this.missing.length > 0) {
+            const body: unknown = await response.json().catch(() => undefined);
+            if (body && typeof body === "object" && "error" in body && body.error === "coverage_partial")
+                return "partial";
+            throw new Error("audio_release_unconfirmed");
+        }
         if (!response.ok) throw new Error("audio_release_unconfirmed");
         const ack: unknown = await response.json();
         if (!ack || typeof ack !== "object" || !("status" in ack) || ack.status !== "released")
             throw new Error("audio_release_unconfirmed");
+        return "released";
     }
 
     private submit(path: string, token: string): Promise<Response> {
@@ -383,6 +409,16 @@ export class AutomaticAudioJournal {
             )
         )
             throw new Error("audio_receipt_invalid");
+        // OPS-290: everyone missing must be a participant of this receipt.
+        const subjects = new Set(proof.participants.map((participant) => participant.subject));
+        if (this.missing?.some((subject) => !subjects.has(subject))) throw new Error("audio_receipt_invalid");
+        const coverage = this.missing
+            ? {
+                  participants: subjects.size,
+                  recorded: subjects.size - this.missing.length,
+                  missing: [...this.missing],
+              }
+            : undefined;
         return new SignJWT({
             version: 3,
             recordingId: this.recordingId,
@@ -396,6 +432,7 @@ export class AutomaticAudioJournal {
             membershipComplete: true,
             stoppedCleanly: true,
             ...(this.schedule ? { scheduleId: this.schedule.scheduleId, scheduleKey: this.schedule.scheduleKey } : {}),
+            ...(coverage ? { coverage } : {}),
             media: {
                 audio: { sha256: output.sha256, bytes: output.bytes },
                 ...(video ? { video: { sha256: video.sha256, bytes: video.bytes, format: "mp4" } } : {}),

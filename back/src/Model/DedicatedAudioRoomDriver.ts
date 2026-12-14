@@ -11,6 +11,7 @@ import { RecordingRoomAccess } from "./RecordingRoomAccess";
 import { automaticVideoEnabled, getLivekitRoomName, type LiveKitService } from "./Services/LivekitService";
 import type { FinalAudioArtifact } from "./AutomaticAudioArtifact";
 import type { TransferredAutomaticMedia, TransferredMedia } from "./AutomaticAudioTransfer";
+import type { AutomaticIceServer, AutomaticTurnIssuer } from "./CloudflareTurn";
 
 /** Disposable-room transport. Recordings remain quarantined; this does not
  * attest membership during recording or authorize access to any artifact. */
@@ -31,6 +32,12 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
     private participants: AudioParticipant[] = [];
     private participantUuids = new Map<string, string>();
     private journal: AudioRecordingJournal | undefined;
+    /** OPS-290: approved participants seen ACTIVE in the recording room during this recording. */
+    private connected = new Set<string>();
+    /** OPS-290: subjects never seen in the recording room, kept after stop for the receipt. */
+    private missing: string[] | undefined;
+    /** OPS-294: TURN usernames handed out for this recording, revoked when the publishers leave. */
+    private turnUsernames: string[] = [];
     constructor(
         private readonly space: ICommunicationSpace,
         private readonly livekit: LiveKitService,
@@ -45,6 +52,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
             screen: FinalAudioArtifact | undefined,
             issue: (media: readonly UploadMedia[]) => Promise<UploadCredentials>,
         ) => Promise<TransferredAutomaticMedia>,
+        private readonly turn?: AutomaticTurnIssuer,
     ) {}
 
     async start(
@@ -64,6 +72,8 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         this.screenEgressId = undefined;
         this.screenSeen = false;
         this.screenAmbiguous = false;
+        this.connected = new Set();
+        this.missing = undefined;
         const users = participants.map((member) => this.resolveUser(member.spaceUserId, member.subject));
         if (users.length < 2 || users.some((user) => !user || !user.uuid))
             throw new Error("audio_membership_unverified");
@@ -85,6 +95,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
                 if (!user || !member || this.resolveUser(member.spaceUserId, member.subject)?.uuid !== user.uuid)
                     throw new Error("audio_membership_changed");
                 const token = await this.livekit.generateRecordingRoomToken(access, user);
+                const iceServers = await this.issueIceServers();
                 this.invited.push(user.spaceUserId);
                 this.space.dispatchPrivateEvent({
                     spaceName: this.space.getSpaceName(),
@@ -97,14 +108,17 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
                                 recordingId,
                                 token,
                                 serverUrl: this.livekit.getLivekitFrontendUrl(),
+                                iceServers,
                             },
                         },
                     },
                 });
             }, Promise.resolve());
-            if (!(await this.confirmParticipants(access, 15))) {
-                throw new Error("audio_room_membership_unverified");
-            }
+            // OPS-290: wait for everyone, but record whoever connected. Someone who cannot
+            // reach the recording room is reported as missing instead of stopping everyone.
+            const connected = await this.confirmParticipants(access, 15);
+            if (connected.size === 0) throw new Error("audio_room_membership_unverified");
+            this.connected = connected;
             if (
                 participants.some(
                     (member, i) => this.resolveUser(member.spaceUserId, member.subject)?.uuid !== verified[i]?.uuid,
@@ -161,10 +175,11 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         if (!this.started || !access || this.participants.length < 2 || !this.membersStillMatch()) {
             throw new Error("audio_membership_unverified");
         }
-        await this.livekit.confirmRecordingRoomParticipants(access);
+        const connected = await this.livekit.confirmRecordingRoomParticipants(access);
         if (!this.membersStillMatch()) {
             throw new Error("audio_membership_unverified");
         }
+        for (const id of connected) this.connected.add(id);
         if (this.video && this.screenEgressId) {
             // Sampled with the heartbeat. More than one share (or an unknown count) makes the
             // screen recording ambiguous, and the ledger then receives no screen at all.
@@ -203,6 +218,15 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         const egressId = this.egressId;
         const recordingId = this.recordingId;
         if (!access || !egressId || !recordingId || !this.started) throw new Error("audio_egress_identity_unavailable");
+        // OPS-290: a last look before stopping; anyone never seen is reported as missing.
+        try {
+            for (const id of await this.livekit.confirmRecordingRoomParticipants(access)) this.connected.add(id);
+        } catch {
+            /* the heartbeat already fails closed on a mismatch; keep what was seen */
+        }
+        this.missing = this.participants
+            .filter((participant) => !this.connected.has(participant.spaceUserId))
+            .map((participant) => participant.subject);
         this.disconnectPublishers(recordingId);
         const room = access.getRoomName();
         let screenArtifact: FinalAudioArtifact | undefined;
@@ -252,6 +276,30 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
             }
         }
         this.invited = [];
+        this.revokeTurn();
+    }
+
+    /** No relay is not a failure: people on the office network still connect directly. */
+    private async issueIceServers(): Promise<AutomaticIceServer[]> {
+        if (!this.turn) return [];
+        try {
+            const servers = await this.turn.issue();
+            for (const server of servers) if (server.username) this.turnUsernames.push(server.username);
+            return servers;
+        } catch {
+            console.error("automatic_turn_unavailable");
+            return [];
+        }
+    }
+
+    private revokeTurn(): void {
+        const turn = this.turn;
+        const usernames = [...new Set(this.turnUsernames)];
+        this.turnUsernames = [];
+        if (!turn) return;
+        for (const username of usernames) {
+            turn.revoke(username).catch(() => console.error("automatic_turn_revoke_failed"));
+        }
     }
 
     /** A screen composite that fails to start only drops the optional screen recording. */
@@ -294,15 +342,26 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         }
     }
 
-    private async confirmParticipants(access: RecordingRoomAccess, remaining: number): Promise<boolean> {
+    /**
+     * OPS-290: the approved identities ACTIVE once everyone is in, or at the last try.
+     * A failed last try (an unknown or mismatched participant) yields none: fail closed.
+     */
+    private async confirmParticipants(access: RecordingRoomAccess, remaining: number): Promise<Set<string>> {
+        let connected = new Set<string>();
         try {
-            await this.livekit.confirmRecordingRoomParticipants(access);
-            return true;
+            connected = await this.livekit.confirmRecordingRoomParticipants(access);
+            if (connected.size === this.invited.length) return connected;
         } catch {
-            if (remaining <= 1) return false;
-            await this.wait();
-            return this.confirmParticipants(access, remaining - 1);
+            connected = new Set();
         }
+        if (remaining <= 1) return connected;
+        await this.wait();
+        return this.confirmParticipants(access, remaining - 1);
+    }
+
+    /** OPS-290: subjects of this recording's participants who never reached the recording room. */
+    getMissingSubjects(): string[] | undefined {
+        return this.missing ? [...this.missing] : undefined;
     }
 
     private async confirmStopped(egressId: string, room: string, remaining: number): Promise<boolean> {

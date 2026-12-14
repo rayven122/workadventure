@@ -32,6 +32,7 @@ import { metadataProcessor } from "./MetadataProcessorInit";
 import { DedicatedAudioRoomDriver } from "./DedicatedAudioRoomDriver";
 import { automaticAudioFrontendUrl } from "./AutomaticAudioFrontendUrl";
 import { createAutomaticAudioTransfer } from "./AutomaticAudioStorage";
+import { createCloudflareTurn, type AutomaticTurnIssuer } from "./CloudflareTurn";
 import { AutomaticAudioLifecycle } from "./AutomaticAudioLifecycle";
 import { AutomaticAudioJournal, type RecordingSchedule } from "./AutomaticAudioJournal";
 import { RecordingMembershipHistory } from "./RecordingMembershipHistory";
@@ -84,6 +85,15 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         const journalClientSecret = process.env.MEETINGS_CF_ACCESS_CLIENT_SECRET;
         const frontendUrl = automaticAudioFrontendUrl(process.env.RAYVEN_AUTO_AUDIO_LIVEKIT_FRONTEND_URL);
         const transfer = createAutomaticAudioTransfer(process.env);
+        // OPS-294: optional relay for participants outside the office network. A half-set key disables recording.
+        let turn: AutomaticTurnIssuer | undefined;
+        let turnValid = true;
+        try {
+            turn = createCloudflareTurn(process.env);
+        } catch {
+            turnValid = false;
+            console.error("automatic_turn_misconfigured");
+        }
         const enabled =
             process.env.RAYVEN_AUTO_AUDIO_ENABLED === "true" &&
             process.env.RAYVEN_AUTO_AUDIO_ONLY === "true" &&
@@ -91,6 +101,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             // OPS-275: unscheduled recording is opt-in and always stays admin-only in the ledger.
             (isScheduledRecording || process.env.RAYVEN_AUTO_AUDIO_UNSCHEDULED_ENABLED === "true") &&
             isVerifiedBubble &&
+            turnValid &&
             Boolean(journalUrl && journalKey && journalClientId && journalClientSecret) &&
             Boolean(LIVEKIT_HOST && LIVEKIT_API_KEY && LIVEKIT_API_SECRET && PLAY_URL && frontendUrl && transfer) &&
             // OPS-275: a video recording needs the Egress pages for the camera and screen composites.
@@ -119,6 +130,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                               (id, subject) => (authenticatedSubject(id) === subject ? this.getUser(id) : undefined),
                               undefined,
                               transfer,
+                              turn,
                           );
                           let shadowHistory: RecordingMembershipHistory | undefined;
                           let journaledDriver: JournaledAudioDriver | undefined;
@@ -240,6 +252,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                                       {
                                           getTransferredVideo: () => driver.getTransferredVideo(),
                                           getTransferredScreen: () => driver.getTransferredScreen(),
+                                          getMissingSubjects: () => driver.getMissingSubjects(),
                                           resolveSchedule: resolveRecordingSchedule,
                                           allowStage: process.env.RAYVEN_AUTO_AUDIO_RECEIPT_ENABLED === "true",
                                       },

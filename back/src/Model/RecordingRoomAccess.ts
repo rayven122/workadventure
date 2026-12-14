@@ -59,17 +59,23 @@ export class RecordingRoomAccess {
      * A snapshot alone cannot prove that no participant changed afterwards;
      * the resulting recording remains quarantined until independently checked.
      */
+    /**
+     * OPS-290: validate everyone in the recording room and return the approved identities
+     * that are ACTIVE now. An approved participant who could not connect (for example from
+     * outside the office without WARP) is simply absent; any unknown, duplicated or
+     * mismatched participant still fails closed.
+     */
     public async confirmInitialParticipants(
         list: (roomName: string) => Promise<readonly { identity: string; metadata: string; active: boolean }[]>,
-    ): Promise<void> {
+    ): Promise<Set<string>> {
         if (this.closed || this.issued.size !== this.approved.size) throw new Error("Recording room not ready");
         const participants = await list(this.roomName);
-        if (this.closed || participants.length !== this.approved.size)
+        if (this.closed || participants.length > this.approved.size)
             throw new Error("Recording room participants differ");
         const seen = new Set<string>();
+        const active = new Set<string>();
         for (const participant of participants) {
-            if (!participant.active || seen.has(participant.identity))
-                throw new Error("Recording room participants differ");
+            if (seen.has(participant.identity)) throw new Error("Recording room participants differ");
             seen.add(participant.identity);
             let metadata: unknown;
             try {
@@ -87,7 +93,9 @@ export class RecordingRoomAccess {
             ) {
                 throw new Error("Recording room participants differ");
             }
+            if (participant.active) active.add(participant.identity);
         }
+        return active;
     }
 
     /** Stops future issuance only. Issued tokens are not revoked. */

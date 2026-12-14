@@ -6,7 +6,7 @@ const SOURCES: readonly PublishedSource[] = ["microphone", "camera", "screen_sha
 
 /** A separate, publish-only room. It never stops the user's own tracks. */
 export interface AudioPublisherRoom {
-    connect(url: string, token: string): Promise<void>;
+    connect(url: string, token: string, iceServers?: RTCIceServer[]): Promise<void>;
     publish(track: MediaStreamTrack, source: PublishedSource): Promise<void>;
     unpublish(track: MediaStreamTrack): Promise<void>;
     disconnect(): Promise<void>;
@@ -15,8 +15,12 @@ export interface AudioPublisherRoom {
 function createRoom(): AudioPublisherRoom {
     const room = new Room({ stopLocalTrackOnUnpublish: false });
     return {
-        connect: async (url, token) => {
-            await room.connect(url, token, { autoSubscribe: false });
+        connect: async (url, token, iceServers = []) => {
+            // OPS-294: with a relay, LiveKit's own list is replaced; direct candidates are still tried first.
+            await room.connect(url, token, {
+                autoSubscribe: false,
+                ...(iceServers.length > 0 ? { rtcConfig: { iceServers } } : {}),
+            });
         },
         publish: async (track, source) => {
             await room.localParticipant.publishTrack(track, {
@@ -68,6 +72,25 @@ export function allowedRecordingSources(token: string): Set<PublishedSource> {
     }
 }
 
+export type InvitedIceServer = { urls: string[]; username: string; credential: string };
+
+// OPS-294: only Cloudflare's relay, as the server already filtered it.
+const ALLOWED_ICE_URL = /^(stun|turns?):(stun|turn)\.cloudflare\.com(:\d{2,5})?(\?transport=(udp|tcp))?$/;
+
+export function recordingIceServers(servers: readonly InvitedIceServer[] | undefined): RTCIceServer[] {
+    const result: RTCIceServer[] = [];
+    for (const server of servers ?? []) {
+        const urls = server.urls.filter((url) => ALLOWED_ICE_URL.test(url));
+        if (urls.length === 0) continue;
+        result.push(
+            server.username && server.credential
+                ? { urls, username: server.username, credential: server.credential }
+                : { urls: urls.filter((url) => url.startsWith("stun:")) },
+        );
+    }
+    return result.filter((server) => (Array.isArray(server.urls) ? server.urls.length > 0 : Boolean(server.urls)));
+}
+
 function live(track: MediaStreamTrack | undefined): MediaStreamTrack | undefined {
     return track && track.readyState === "live" && track.enabled !== false ? track : undefined;
 }
@@ -94,7 +117,7 @@ export class AutomaticAudioPublisher {
         private readonly onActiveChange: (active: boolean) => void = () => undefined,
     ) {}
 
-    start(id: string, url: string, token: string): Promise<void> {
+    start(id: string, url: string, token: string, iceServers: readonly InvitedIceServer[] = []): Promise<void> {
         if (this.destroyed || !id || !url || !token) return Promise.reject(new Error("audio_publisher_invalid"));
         try {
             const endpoint = new URL(url);
@@ -112,7 +135,7 @@ export class AutomaticAudioPublisher {
             const room = this.roomFactory();
             this.current = { id, room, allowed: allowedRecordingSources(token), tracks: new Map() };
             try {
-                await room.connect(url, token);
+                await room.connect(url, token, recordingIceServers(iceServers));
                 if (generation !== this.generation || this.destroyed) {
                     await this.clearCurrent();
                     return;

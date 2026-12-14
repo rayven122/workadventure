@@ -1,6 +1,7 @@
 import { writable } from "svelte/store";
 import RecordingCompletedModal from "../Components/PopUp/Recording/RecordingCompletedToast.svelte";
 import RecordingStartedToast from "../Components/PopUp/Recording/RecordingStartedToast.svelte";
+import AutomaticRecordingUnavailableToast from "../Components/PopUp/Recording/AutomaticRecordingUnavailableToast.svelte";
 import { toastStore } from "./ToastStoreSingleton";
 
 export type RecordingRequestState = "starting" | "stopping";
@@ -180,6 +181,10 @@ function createRecordingStore() {
         },
         hideCompletedPopup() {
             toastStore.removeToast("recording-completed-popup");
+        },
+        /** OPS-290: this browser could not join the recording room, so its voice and video are missing. */
+        showAutomaticRecordingUnavailable() {
+            toastStore.addToast(AutomaticRecordingUnavailableToast, {}, "automatic-recording-unavailable-toast");
         },
         reset() {
             set(initialState);
