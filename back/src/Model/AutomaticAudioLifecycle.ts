@@ -5,9 +5,23 @@
  * sufficient. This component alone does not establish snapshot authenticity.
  */
 export type AudioParticipant = { spaceUserId: string; subject: string; email?: string };
+/** OPS-289: short-lived R2 credentials the ledger issues for one recording's own objects. */
+export type UploadMedia = "audio" | "video" | "screen";
+export type UploadCredentials = {
+    accessKeyId: string;
+    secretAccessKey: string;
+    sessionToken: string;
+    expiresAt: number;
+    bucket: string;
+    endpoint: string;
+    region: string;
+    keys: Partial<Record<UploadMedia, string>>;
+};
 export type AudioRecordingJournal = {
     room(roomName: string): Promise<void>;
     started(roomName: string, egressId: string): Promise<void>;
+    /** OPS-289: never logged; valid only for this recording's keys and PutObject/HeadObject. */
+    uploadCredentials?(media: readonly UploadMedia[]): Promise<UploadCredentials>;
 };
 export interface AudioLifecycleDriver {
     start(

@@ -22,7 +22,11 @@ function setup() {
     const space = { getSpaceName: () => "bubble", dispatchPrivateEvent: vi.fn() };
     const resolve = vi.fn((id: string, subject: string) => members.some((member) => member.spaceUserId === id && member.subject === subject)
         ? SpaceUser.fromPartial({ spaceUserId: id, uuid: id }) : undefined);
-    const journal = { room: vi.fn().mockResolvedValue(undefined), started: vi.fn().mockResolvedValue(undefined) };
+    const journal = {
+        room: vi.fn().mockResolvedValue(undefined),
+        started: vi.fn().mockResolvedValue(undefined),
+        uploadCredentials: vi.fn().mockResolvedValue({ accessKeyId: "t" }),
+    };
     const transfer = vi.fn().mockResolvedValue({ sha256: "a".repeat(64), key: "audio/private.m4a", bytes: 5 });
     const driver = new DedicatedAudioRoomDriver(space as unknown as ICommunicationSpace, livekit as unknown as LiveKitService, resolve, async () => undefined, transfer);
     return { driver, livekit, space, resolve, transfer, journal };
@@ -50,8 +54,19 @@ describe("dedicated audio room", () => {
         expect(f.livekit.confirmRecordingStopped).toHaveBeenCalledOnce();
         expect(f.driver.getFinalArtifact()?.sourceKey).toBe(`quarantine/${recordingId}.mp4`);
         expect(f.transfer).toHaveBeenCalledOnce();
+        // OPS-289: the transfer asks this recording's journal for short-lived upload credentials.
+        await f.transfer.mock.calls[0][3](["audio"]);
+        expect(f.journal.uploadCredentials).toHaveBeenCalledWith(["audio"]);
         expect(f.driver.getTransferred()?.bytes).toBe(5);
         expect(f.livekit.stopRecording.mock.invocationCallOrder[0]).toBeLessThan(f.livekit.deleteRecordingRoomAndConfirm.mock.invocationCallOrder[0]);
+    });
+    it("does not transfer without a journal that issues upload credentials (OPS-289)", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
+        const f = setup();
+        const { uploadCredentials: _omit, ...journal } = f.journal;
+        await f.driver.start(members, recordingId, journal);
+        await expect(f.driver.stop({ quarantine: true })).rejects.toThrow("audio_transfer_unavailable");
+        expect(f.transfer).not.toHaveBeenCalled();
     });
     it("records the camera/screen composite and keeps its private video object when video is enabled (OPS-275)", async () => {
         vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");

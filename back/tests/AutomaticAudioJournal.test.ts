@@ -39,6 +39,46 @@ describe("automatic audio journal", () => {
         expect(events[5].sha256).toBe("a".repeat(64));
     });
 
+    it("requests upload credentials for only this recording's keys and validates the answer (OPS-289)", async () => {
+        const credentialRequests: Record<string, unknown>[] = [];
+        let answer: (recordingId: string) => unknown = (recordingId) => ({
+            accessKeyId: "temporary-id", secretAccessKey: "temporary-secret", sessionToken: "session-token",
+            expiresAt: new Date((now + 3600) * 1000).toISOString(), bucket: "rayven-meetings-content",
+            endpoint: "https://account.r2.cloudflarestorage.com", region: "auto",
+            keys: { audio: audioTargetKey(recordingId), video: mediaTargetKey(recordingId, "video") },
+        });
+        const request = vi.fn<typeof fetch>(async (url, init) => {
+            const { payload } = await jwtVerify(String(init?.body), new TextEncoder().encode(key), {
+                algorithms: ["HS256"], issuer: "rayven-workadventure-recording", audience: "rayven-meetings-workadventure", currentDate: new Date(now * 1000),
+            });
+            if (String(url) === "https://mtg.example/v2/workadventure/upload-credentials") {
+                credentialRequests.push(payload);
+                return Response.json(answer(String(payload.recordingId)));
+            }
+            return Response.json({ recordingId: payload.recordingId, sequence: payload.sequence, status: "recording" });
+        });
+        const journal = new AutomaticAudioJournal("https://mtg.example/", key, "room", request, () => now);
+        await expect(journal.uploadCredentials(["audio"])).rejects.toThrow("audio_upload_credentials_state");
+        await journal.intent(members);
+        await journal.room("rayven-recording-12345678-1234-4123-8123-123456789abc");
+        await journal.started("rayven-recording-12345678-1234-4123-8123-123456789abc", "EG_123");
+        const credentials = await journal.uploadCredentials(["audio", "video"]);
+        expect(credentialRequests[0]).toMatchObject({ kind: "upload-credentials", recordingId: journal.recordingId, media: ["audio", "video"] });
+        expect(credentials).toMatchObject({ bucket: "rayven-meetings-content", expiresAt: now + 3600, sessionToken: "session-token" });
+        for (const media of [["video"], ["audio", "screen"], ["audio", "audio"]] as const)
+            await expect(journal.uploadCredentials(media)).rejects.toThrow("audio_upload_credentials_media");
+        // A key for another meeting, a missing key, or an expired answer is refused.
+        const valid = answer;
+        answer = (id) => ({ ...(valid(id) as object), keys: { audio: "audio/other-meeting.m4a", video: mediaTargetKey(id, "video") } });
+        await expect(journal.uploadCredentials(["audio", "video"])).rejects.toThrow("audio_upload_credentials_invalid");
+        answer = (id) => ({ ...(valid(id) as object), keys: { audio: audioTargetKey(id) } });
+        await expect(journal.uploadCredentials(["audio", "video"])).rejects.toThrow("audio_upload_credentials_invalid");
+        answer = (id) => ({ ...(valid(id) as object), expiresAt: new Date(now * 1000).toISOString() });
+        await expect(journal.uploadCredentials(["audio", "video"])).rejects.toThrow("audio_upload_credentials_invalid");
+        request.mockImplementationOnce(async () => new Response("", { status: 409 }));
+        await expect(journal.uploadCredentials(["audio", "video"])).rejects.toThrow("audio_upload_credentials_unavailable");
+    });
+
     it("signs a sequenced membership change, including an empty final snapshot", async () => {
         const events: Record<string, unknown>[] = [];
         const request = vi.fn<typeof fetch>(async (_url, init) => {

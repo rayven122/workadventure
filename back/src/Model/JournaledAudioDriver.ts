@@ -84,6 +84,7 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             await this.driver.start(participants, journal.recordingId, {
                 room: (name) => journal.room(name),
                 started: (name, id) => journal.started(name, id),
+                uploadCredentials: (media) => journal.uploadCredentials(media),
             });
         } catch (error) {
             // A failed start may still have created an Egress remotely. It is

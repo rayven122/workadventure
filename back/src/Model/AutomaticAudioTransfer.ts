@@ -10,6 +10,8 @@ import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, type S3Client } 
 import { audioTargetKey, mediaTargetKey, type FinalAudioArtifact } from "./AutomaticAudioArtifact";
 
 export type TransferredMedia = { sha256: string; key: string; bytes: number };
+/** OPS-289: the private bucket and a client allowed to write only this recording's `kind` object. */
+export type Destination = (kind: "audio" | "video" | "screen") => Promise<{ client: S3Client; bucket: string }>;
 export type TransferredAutomaticMedia = TransferredMedia & { video?: TransferredMedia; screen?: TransferredMedia };
 
 async function sha256Of(path: string): Promise<Buffer> {
@@ -20,8 +22,8 @@ async function sha256Of(path: string): Promise<Buffer> {
 
 /** Upload once with IfNoneMatch and accept a retry only when the stored full-object checksum matches. */
 async function putImmutable(
-    destination: S3Client,
-    bucket: string,
+    resolve: Destination,
+    kind: "audio" | "video" | "screen",
     key: string,
     path: string,
     bytes: number,
@@ -29,6 +31,8 @@ async function putImmutable(
 ): Promise<TransferredMedia> {
     const sha = await sha256Of(path);
     const checksum = sha.toString("base64");
+    // OPS-289: resolved per object, so short-lived credentials are fresh for each upload.
+    const { client: destination, bucket } = await resolve(kind);
     try {
         await destination.send(
             new PutObjectCommand({
@@ -94,8 +98,7 @@ async function download(source: S3Client, bucket: string, artifact: FinalAudioAr
 export async function transferAutomaticAudio(options: {
     source: S3Client;
     sourceBucket: string;
-    destination: S3Client;
-    destinationBucket: string;
+    destination: Destination;
     recordingId: string;
     artifact: FinalAudioArtifact;
     encode?: (input: string, output: string) => Promise<void>;
@@ -104,11 +107,9 @@ export async function transferAutomaticAudio(options: {
     /** OPS-275: the separate screen-share MP4, copied only with a video recording. */
     screen?: FinalAudioArtifact;
 }): Promise<TransferredAutomaticMedia> {
-    const { source, destination, sourceBucket, destinationBucket, recordingId, artifact } = options;
+    const { source, destination, sourceBucket, recordingId, artifact } = options;
     if (
         !sourceBucket ||
-        !destinationBucket ||
-        sourceBucket === destinationBucket ||
         !Number.isSafeInteger(artifact.bytes) ||
         artifact.bytes <= 0 ||
         // A single R2 PUT is limited to 5 GiB; a longer video stays in quarantine.
@@ -133,13 +134,13 @@ export async function transferAutomaticAudio(options: {
         const encodedBytes = (await stat(encodedPath)).size;
         if (!Number.isSafeInteger(encodedBytes) || encodedBytes <= 0 || encodedBytes > 2 * 1024 ** 3)
             throw new Error("audio_encoded_size_invalid");
-        const audio = await putImmutable(destination, destinationBucket, key, encodedPath, encodedBytes, "audio/mp4");
+        const audio = await putImmutable(destination, "audio", key, encodedPath, encodedBytes, "audio/mp4");
         // OPS-275: the camera/screen composite is copied byte-for-byte; never re-encoded.
         if (!options.video) return audio;
         if (!artifact.sourceKey.endsWith(".mp4")) throw new Error("video_source_invalid");
         const video = await putImmutable(
             destination,
-            destinationBucket,
+            "video",
             mediaTargetKey(recordingId, "video"),
             path,
             bytes,
@@ -150,7 +151,7 @@ export async function transferAutomaticAudio(options: {
         const screenBytes = await download(source, sourceBucket, options.screen, screenPath);
         const screen = await putImmutable(
             destination,
-            destinationBucket,
+            "screen",
             mediaTargetKey(recordingId, "screen"),
             screenPath,
             screenBytes,

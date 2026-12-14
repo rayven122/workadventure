@@ -1,6 +1,12 @@
 import type { SpaceUser } from "@workadventure/messages";
 import type { ICommunicationSpace } from "./Interfaces/ICommunicationSpace";
-import type { AudioLifecycleDriver, AudioParticipant, AudioRecordingJournal } from "./AutomaticAudioLifecycle";
+import type {
+    AudioLifecycleDriver,
+    AudioParticipant,
+    AudioRecordingJournal,
+    UploadCredentials,
+    UploadMedia,
+} from "./AutomaticAudioLifecycle";
 import { RecordingRoomAccess } from "./RecordingRoomAccess";
 import { automaticVideoEnabled, getLivekitRoomName, type LiveKitService } from "./Services/LivekitService";
 import type { FinalAudioArtifact } from "./AutomaticAudioArtifact";
@@ -24,6 +30,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
     private invited: string[] = [];
     private participants: AudioParticipant[] = [];
     private participantUuids = new Map<string, string>();
+    private journal: AudioRecordingJournal | undefined;
     constructor(
         private readonly space: ICommunicationSpace,
         private readonly livekit: LiveKitService,
@@ -35,7 +42,8 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         private readonly transfer?: (
             recordingId: string,
             artifact: FinalAudioArtifact,
-            screen?: FinalAudioArtifact,
+            screen: FinalAudioArtifact | undefined,
+            issue: (media: readonly UploadMedia[]) => Promise<UploadCredentials>,
         ) => Promise<TransferredAutomaticMedia>,
     ) {}
 
@@ -48,6 +56,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         if (process.env.RAYVEN_AUTO_AUDIO_ONLY !== "true") throw new Error("audio_only_required");
         if (!recordingId || !/^[0-9a-f-]{36}$/.test(recordingId)) throw new Error("audio_recording_identity_invalid");
         if (!journal) throw new Error("audio_journal_unavailable");
+        this.journal = journal;
         this.recordingId = recordingId;
         this.finalArtifact = undefined;
         this.transferred = undefined;
@@ -209,14 +218,16 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
             (name) => this.livekit.deleteRecordingRoomAndConfirm(name),
         );
         const artifact = this.finalArtifact;
-        if (!artifact || !this.transfer) throw new Error("audio_transfer_unavailable");
-        const copied = await this.transfer(recordingId, artifact, screenArtifact);
+        const issue = this.journal?.uploadCredentials?.bind(this.journal);
+        if (!artifact || !this.transfer || !issue) throw new Error("audio_transfer_unavailable");
+        const copied = await this.transfer(recordingId, artifact, screenArtifact, issue);
         if (this.video && !copied.video) throw new Error("video_transfer_unavailable");
         this.transferred = copied;
         this.access = undefined;
         this.egressId = undefined;
         this.screenEgressId = undefined;
         this.recordingId = undefined;
+        this.journal = undefined;
         this.participants = [];
         this.participantUuids.clear();
         this.started = false;

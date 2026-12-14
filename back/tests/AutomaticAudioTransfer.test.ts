@@ -30,8 +30,14 @@ function setup() {
         if (command instanceof HeadObjectCommand) return { ContentLength: body.length, ChecksumSHA256: head.checksum };
         throw new Error("unexpected command");
     }) };
-    return { source, dest, head, options: { source: source as unknown as S3Client, destination: dest as unknown as S3Client,
-        sourceBucket: "quarantine", destinationBucket: "private-ledger", recordingId: id, artifact, encode: copyFile } };
+    // OPS-289: the destination is resolved per object (short-lived, per-recording credentials).
+    const kinds: string[] = [];
+    const destination = vi.fn(async (kind: "audio" | "video" | "screen") => {
+        kinds.push(kind);
+        return { client: dest as unknown as S3Client, bucket: "private-ledger" };
+    });
+    return { source, dest, head, kinds, options: { source: source as unknown as S3Client, destination,
+        sourceBucket: "quarantine", recordingId: id, artifact, encode: copyFile } };
 }
 describe("private audio transfer", () => {
     it.skipIf(spawnSync("ffmpeg", ["-version"], { stdio: "ignore" }).status !== 0 || spawnSync("ffprobe", ["-version"], { stdio: "ignore" }).status !== 0)("converts synthetic PCM to playable AAC", async () => {
@@ -116,6 +122,7 @@ describe("private audio transfer", () => {
         expect(keys).toHaveLength(3);
         expect(result.screen).toEqual({ sha256: createHash("sha256").update(body).digest("hex"), key: expect.stringMatching(/^screen\/[0-9a-f-]{36}\.mp4$/), bytes: body.length });
         expect(result.screen?.key.slice(7)).toBe(result.video?.key.slice(6));
+        expect(f.kinds).toEqual(["audio", "video", "screen"]);
         await expect(transferAutomaticAudio({ ...setup().options, screen })).rejects.toThrow("audio_transfer_config_invalid");
         await expect(transferAutomaticAudio({ ...setup().options, video: true, screen: artifact })).rejects.toThrow("audio_transfer_config_invalid");
     });
@@ -134,11 +141,11 @@ describe("private audio transfer", () => {
         await expect(transferAutomaticAudio({ ...f.options, artifact: { ...artifact, bytes: body.length + 1 } })).rejects.toThrow("audio_source_invalid");
         expect(f.dest.send).not.toHaveBeenCalled();
     });
-    it("rejects a foreign object and a non-isolated bucket before reading", async () => {
+    it("rejects a foreign object before reading", async () => {
         const f = setup();
         await expect(transferAutomaticAudio({ ...f.options, artifact: { ...artifact, sourceKey: "other/private.mp4" } })).rejects.toThrow("audio_transfer_config_invalid");
-        await expect(transferAutomaticAudio({ ...f.options, destinationBucket: "quarantine" })).rejects.toThrow("audio_transfer_config_invalid");
         expect(f.source.send).not.toHaveBeenCalled();
+        expect(f.options.destination).not.toHaveBeenCalled();
     });
     it("rejects a destination whose recorded checksum differs", async () => {
         const f = setup();
