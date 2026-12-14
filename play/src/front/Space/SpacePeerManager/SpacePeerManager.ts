@@ -181,8 +181,8 @@ export class SpacePeerManager {
             this.space
                 .observePrivateEvent(CommunicationMessageType.AUTOMATIC_AUDIO_INVITATION_MESSAGE)
                 .subscribe((message) => {
-                    const { recordingId, serverUrl, token } = message.automaticAudioInvitationMessage;
-                    this.automaticAudioPublisher.start(recordingId, serverUrl, token).catch(() => {
+                    const { recordingId, serverUrl, token, iceServers } = message.automaticAudioInvitationMessage;
+                    this.automaticAudioPublisher.start(recordingId, serverUrl, token, iceServers).catch(() => {
                         console.error("automatic_audio_publisher_start_failed");
                         // OPS-290: tell the person their voice and video are not being recorded.
                         this._recordingStore.showAutomaticRecordingUnavailable();

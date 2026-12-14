@@ -11,6 +11,7 @@ import { RecordingRoomAccess } from "./RecordingRoomAccess";
 import { automaticVideoEnabled, getLivekitRoomName, type LiveKitService } from "./Services/LivekitService";
 import type { FinalAudioArtifact } from "./AutomaticAudioArtifact";
 import type { TransferredAutomaticMedia, TransferredMedia } from "./AutomaticAudioTransfer";
+import type { AutomaticIceServer, AutomaticTurnIssuer } from "./CloudflareTurn";
 
 /** Disposable-room transport. Recordings remain quarantined; this does not
  * attest membership during recording or authorize access to any artifact. */
@@ -35,6 +36,8 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
     private connected = new Set<string>();
     /** OPS-290: subjects never seen in the recording room, kept after stop for the receipt. */
     private missing: string[] | undefined;
+    /** OPS-294: TURN usernames handed out for this recording, revoked when the publishers leave. */
+    private turnUsernames: string[] = [];
     constructor(
         private readonly space: ICommunicationSpace,
         private readonly livekit: LiveKitService,
@@ -49,6 +52,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
             screen: FinalAudioArtifact | undefined,
             issue: (media: readonly UploadMedia[]) => Promise<UploadCredentials>,
         ) => Promise<TransferredAutomaticMedia>,
+        private readonly turn?: AutomaticTurnIssuer,
     ) {}
 
     async start(
@@ -91,6 +95,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
                 if (!user || !member || this.resolveUser(member.spaceUserId, member.subject)?.uuid !== user.uuid)
                     throw new Error("audio_membership_changed");
                 const token = await this.livekit.generateRecordingRoomToken(access, user);
+                const iceServers = await this.issueIceServers();
                 this.invited.push(user.spaceUserId);
                 this.space.dispatchPrivateEvent({
                     spaceName: this.space.getSpaceName(),
@@ -103,6 +108,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
                                 recordingId,
                                 token,
                                 serverUrl: this.livekit.getLivekitFrontendUrl(),
+                                iceServers,
                             },
                         },
                     },
@@ -270,6 +276,30 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
             }
         }
         this.invited = [];
+        this.revokeTurn();
+    }
+
+    /** No relay is not a failure: people on the office network still connect directly. */
+    private async issueIceServers(): Promise<AutomaticIceServer[]> {
+        if (!this.turn) return [];
+        try {
+            const servers = await this.turn.issue();
+            for (const server of servers) if (server.username) this.turnUsernames.push(server.username);
+            return servers;
+        } catch {
+            console.error("automatic_turn_unavailable");
+            return [];
+        }
+    }
+
+    private revokeTurn(): void {
+        const turn = this.turn;
+        const usernames = [...new Set(this.turnUsernames)];
+        this.turnUsernames = [];
+        if (!turn) return;
+        for (const username of usernames) {
+            turn.revoke(username).catch(() => console.error("automatic_turn_revoke_failed"));
+        }
     }
 
     /** A screen composite that fails to start only drops the optional screen recording. */

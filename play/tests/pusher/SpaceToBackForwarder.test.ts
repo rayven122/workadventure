@@ -86,7 +86,7 @@ describe("SpaceToBackForwarder", () => {
         const sender = mock<SocketData>({ spaceUserId: "attacker" });
         expect(() => forwarder.sendPrivateEvent({ spaceName: "room", receiverUserId: "victim", spaceEvent: {
             event: { $case: "automaticAudioInvitationMessage", automaticAudioInvitationMessage: {
-                recordingId: "id", serverUrl: "wss://attacker.invalid", token: "token",
+                recordingId: "id", serverUrl: "wss://attacker.invalid", token: "token", iceServers: [],
             } },
         } }, sender)).toThrow("Server-only private event");
         expect(() => forwarder.sendPrivateEvent({ spaceName: "room", receiverUserId: "victim", spaceEvent: {

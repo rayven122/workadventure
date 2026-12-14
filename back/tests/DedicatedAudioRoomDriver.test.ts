@@ -4,10 +4,11 @@ import { DedicatedAudioRoomDriver } from "../src/Model/DedicatedAudioRoomDriver"
 import type { ICommunicationSpace } from "../src/Model/Interfaces/ICommunicationSpace";
 import type { LiveKitService } from "../src/Model/Services/LivekitService";
 import { getLivekitRoomName } from "../src/Model/Services/LivekitService";
+import type { AutomaticTurnIssuer } from "../src/Model/CloudflareTurn";
 
 const recordingId = "12345678-1234-4123-8123-123456789abc";
 const members = [{ spaceUserId: "one", subject: "user:one" }, { spaceUserId: "two", subject: "user:two" }];
-function setup() {
+function setup(turn?: AutomaticTurnIssuer) {
     const livekit = {
         createRoom: vi.fn().mockResolvedValue(undefined),
         generateRecordingRoomToken: vi.fn().mockResolvedValue("token"),
@@ -28,7 +29,7 @@ function setup() {
         uploadCredentials: vi.fn().mockResolvedValue({ accessKeyId: "t" }),
     };
     const transfer = vi.fn().mockResolvedValue({ sha256: "a".repeat(64), key: "audio/private.m4a", bytes: 5 });
-    const driver = new DedicatedAudioRoomDriver(space as unknown as ICommunicationSpace, livekit as unknown as LiveKitService, resolve, async () => undefined, transfer);
+    const driver = new DedicatedAudioRoomDriver(space as unknown as ICommunicationSpace, livekit as unknown as LiveKitService, resolve, async () => undefined, transfer, turn);
     return { driver, livekit, space, resolve, transfer, journal };
 }
 describe("dedicated audio room", () => {
@@ -40,7 +41,7 @@ describe("dedicated audio room", () => {
         expect(f.space.dispatchPrivateEvent).toHaveBeenCalledTimes(2);
         expect(f.space.dispatchPrivateEvent.mock.calls[0][0].spaceEvent.event).toEqual({
             $case: "automaticAudioInvitationMessage",
-            automaticAudioInvitationMessage: { recordingId, token: "token", serverUrl: "wss://livekit.invalid" },
+            automaticAudioInvitationMessage: { recordingId, token: "token", serverUrl: "wss://livekit.invalid", iceServers: [] },
         });
         expect(f.journal.room.mock.invocationCallOrder[0]).toBeLessThan(f.livekit.createRoom.mock.invocationCallOrder[0]);
         expect(f.journal.started).toHaveBeenCalledOnce();
@@ -60,6 +61,38 @@ describe("dedicated audio room", () => {
         expect(f.driver.getTransferred()?.bytes).toBe(5);
         expect(f.livekit.stopRecording.mock.invocationCallOrder[0]).toBeLessThan(f.livekit.deleteRecordingRoomAndConfirm.mock.invocationCallOrder[0]);
     });
+    it("gives each invited participant their own TURN credentials and revokes them at the end (OPS-294)", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
+        let n = 0;
+        const turn = {
+            issue: vi.fn().mockImplementation(async () => {
+                n += 1;
+                return [{ urls: ["turn:turn.cloudflare.com:3478?transport=udp"], username: `u${n}`, credential: `c${n}` }];
+            }),
+            revoke: vi.fn().mockResolvedValue(undefined),
+        };
+        const f = setup(turn);
+        await f.driver.start(members, recordingId, f.journal);
+        expect(turn.issue).toHaveBeenCalledTimes(2);
+        expect(f.space.dispatchPrivateEvent.mock.calls[1][0].spaceEvent.event.automaticAudioInvitationMessage.iceServers).toEqual([
+            { urls: ["turn:turn.cloudflare.com:3478?transport=udp"], username: "u2", credential: "c2" },
+        ]);
+        expect(turn.revoke).not.toHaveBeenCalled();
+        await f.driver.stop({ quarantine: true });
+        expect(turn.revoke.mock.calls.map((call) => call[0])).toEqual(["u1", "u2"]);
+    });
+
+    it("still invites without a relay when TURN credentials cannot be issued (OPS-294)", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
+        const turn = { issue: vi.fn().mockRejectedValue(new Error("down")), revoke: vi.fn() };
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        const f = setup(turn);
+        await f.driver.start(members, recordingId, f.journal);
+        expect(f.space.dispatchPrivateEvent.mock.calls[0][0].spaceEvent.event.automaticAudioInvitationMessage.iceServers).toEqual([]);
+        await f.driver.stop({ quarantine: true });
+        expect(turn.revoke).not.toHaveBeenCalled();
+    });
+
     it("does not transfer without a journal that issues upload credentials (OPS-289)", async () => {
         vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
         const f = setup();
