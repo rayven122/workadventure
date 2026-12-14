@@ -70,6 +70,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         private _spaceUpdatedSubject = clientEventsEmitter.spaceUpdatedSubject,
         private readonly isVerifiedBubbleMember: (uuid: string) => boolean = () => false,
         isVerifiedBubble = false,
+        isScheduledRecording = false,
     ) {
         this.name = name;
         this.users = new Map<SpacesWatcher, Map<SpaceUser["spaceUserId"], SpaceUser>>();
@@ -86,6 +87,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             process.env.RAYVEN_AUTO_AUDIO_ENABLED === "true" &&
             process.env.RAYVEN_AUTO_AUDIO_ONLY === "true" &&
             process.env.RAYVEN_AUTO_AUDIO_DEDICATED_ROOM === "true" &&
+            isScheduledRecording &&
             isVerifiedBubble &&
             Boolean(journalUrl && journalKey && journalClientId && journalClientSecret) &&
             Boolean(LIVEKIT_HOST && LIVEKIT_API_KEY && LIVEKIT_API_SECRET && PLAY_URL && frontendUrl && transfer);

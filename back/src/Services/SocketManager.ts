@@ -77,6 +77,7 @@ import type { EventSocket, RoomSocket, VariableSocket } from "../RoomManager";
 import type { Zone, ZonePosition } from "../Model/Zone";
 import type { Admin } from "../Model/Admin";
 import { Space } from "../Model/Space";
+import { resolveScheduledWorkAdventureRoom, WorkAdventureScheduleClient } from "../Model/WorkAdventureSchedule";
 import type { SpacesWatcher } from "../Model/SpacesWatcher";
 import { eventProcessor } from "../Model/EventProcessorInit";
 import { gaugeManager } from "./GaugeManager";
@@ -1435,12 +1436,13 @@ export class SocketManager {
         }
     }
 
-    handleJoinSpaceMessage(pusher: SpacesWatcher, joinSpaceMessage: JoinSpaceMessage) {
+    async handleJoinSpaceMessage(pusher: SpacesWatcher, joinSpaceMessage: JoinSpaceMessage) {
         let space: Space | undefined = this.spaces.get(joinSpaceMessage.spaceName);
         if (!space) {
             if (joinSpaceMessage.filterType === FilterType.UNRECOGNIZED) {
                 throw new Error("Unrecognized filter type when joining space");
             }
+            const isScheduledRecording = await this.isScheduledRecording(joinSpaceMessage);
             space = new Space(
                 joinSpaceMessage.spaceName,
                 joinSpaceMessage.filterType,
@@ -1454,6 +1456,7 @@ export class SocketManager {
                         ?.getUsers()
                         .some((member) => member.uuid === uuid && member.isLogged && !member.disconnected) ?? false,
                 this.proximityGroups.has(joinSpaceMessage.spaceName),
+                isScheduledRecording,
             );
             this.spaces.set(joinSpaceMessage.spaceName, space);
             clientEventsEmitter.newSpaceSubject.next(space);
@@ -1469,6 +1472,35 @@ export class SocketManager {
         } catch (e) {
             pusher.unwatchSpace(space.name);
             throw e;
+        }
+    }
+
+    /** A schedule lookup is advisory only: every missing or ambiguous input disables recording. */
+    private async isScheduledRecording(joinSpaceMessage: JoinSpaceMessage): Promise<boolean> {
+        const origin = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_URL;
+        const key = process.env.WORKADVENTURE_SCHEDULE_KEY;
+        const clientId = process.env.MEETINGS_CF_ACCESS_CLIENT_ID;
+        const clientSecret = process.env.MEETINGS_CF_ACCESS_CLIENT_SECRET;
+        if (!origin || !key || !clientId || !clientSecret || !joinSpaceMessage.roomUrl) return false;
+        const room = this.resolvedRooms.get(joinSpaceMessage.roomUrl);
+        const wam = room?.getWam();
+        if (!room || !wam) return false;
+        try {
+            const schedules = await new WorkAdventureScheduleClient(origin, key, fetch, { clientId, clientSecret }).list(
+                room.mapUrl,
+            );
+            return Boolean(
+                resolveScheduledWorkAdventureRoom(
+                    schedules,
+                    wam.areas,
+                    room.roomUrl,
+                    room.mapUrl,
+                    joinSpaceMessage.spaceName,
+                    Math.floor(Date.now() / 1000),
+                ),
+            );
+        } catch {
+            return false;
         }
     }
 

@@ -43,6 +43,7 @@ export interface SpaceInterface {
     isEmpty(): boolean;
     filterType: FilterType;
     world: string;
+    roomUrl: string;
     applyAndGetUpdatedFieldsForUserFromSetPlayerDetails(
         client: PusherWebSocket,
         playerDetailsMessage: SetPlayerDetailsMessage,
@@ -102,6 +103,7 @@ export class Space implements SpaceForSpaceConnectionInterface {
             eventProcessor: EventProcessor,
         ) => SpaceToFrontDispatcherInterface = (space: Space, eventProcessor: EventProcessor) =>
             new SpaceToFrontDispatcher(space, eventProcessor),
+        public readonly roomUrl = "",
     ) {
         this.users = new Map<string, SpaceUserExtended>();
         this.metadata = new Map<string, unknown>();

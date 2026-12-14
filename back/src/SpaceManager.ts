@@ -72,7 +72,7 @@ const spaceManager = {
                 }
                 switch (message.message.$case) {
                     case "joinSpaceMessage": {
-                        socketManager.handleJoinSpaceMessage(pusher, message.message.joinSpaceMessage);
+                        await socketManager.handleJoinSpaceMessage(pusher, message.message.joinSpaceMessage);
                         break;
                     }
                     case "leaveSpaceMessage": {
