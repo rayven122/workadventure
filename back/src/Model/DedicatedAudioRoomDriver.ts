@@ -2,8 +2,9 @@ import type { SpaceUser } from "@workadventure/messages";
 import type { ICommunicationSpace } from "./Interfaces/ICommunicationSpace";
 import type { AudioLifecycleDriver, AudioParticipant, AudioRecordingJournal } from "./AutomaticAudioLifecycle";
 import { RecordingRoomAccess } from "./RecordingRoomAccess";
-import { getLivekitRoomName, type LiveKitService } from "./Services/LivekitService";
+import { automaticVideoEnabled, getLivekitRoomName, type LiveKitService } from "./Services/LivekitService";
 import type { FinalAudioArtifact } from "./AutomaticAudioArtifact";
+import type { TransferredAutomaticMedia, TransferredMedia } from "./AutomaticAudioTransfer";
 
 /** Disposable-room transport. Recordings remain quarantined; this does not
  * attest membership during recording or authorize access to any artifact. */
@@ -13,7 +14,9 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
     private started = false;
     private recordingId: string | undefined;
     private finalArtifact: FinalAudioArtifact | undefined;
-    private transferred: { sha256: string; key: string; bytes: number } | undefined;
+    private transferred: TransferredAutomaticMedia | undefined;
+    /** Fixed per recording so a flag change mid-recording cannot mix modes. */
+    private video = false;
     private invited: string[] = [];
     private participants: AudioParticipant[] = [];
     private participantUuids = new Map<string, string>();
@@ -28,7 +31,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         private readonly transfer?: (
             recordingId: string,
             artifact: FinalAudioArtifact,
-        ) => Promise<{ sha256: string; key: string; bytes: number }>,
+        ) => Promise<TransferredAutomaticMedia>,
     ) {}
 
     async start(
@@ -43,6 +46,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         this.recordingId = recordingId;
         this.finalArtifact = undefined;
         this.transferred = undefined;
+        this.video = automaticVideoEnabled();
         const users = participants.map((member) => this.resolveUser(member.spaceUserId, member.subject));
         if (users.length < 2 || users.some((user) => !user || !user.uuid))
             throw new Error("audio_membership_unverified");
@@ -96,7 +100,9 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
             requested = true;
             const owner = verified[0];
             if (!owner) throw new Error("audio_membership_unverified");
-            const result = await this.livekit.startRecording(room, owner, "", recordingId, "grid", true);
+            const result = this.video
+                ? await this.livekit.startRecording(room, owner, "", recordingId, "grid", false, true)
+                : await this.livekit.startRecording(room, owner, "", recordingId, "grid", true);
             if (!result.egressId) throw new Error("audio_egress_identity_unavailable");
             this.egressId = result.egressId;
             if (result.roomName !== getLivekitRoomName(room)) throw new Error("audio_egress_room_mismatch");
@@ -146,8 +152,15 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         return this.finalArtifact;
     }
 
-    getTransferred(): { sha256: string; key: string; bytes: number } | undefined {
-        return this.transferred;
+    /** The private audio object; this is what the journal's closed event and receipt hash. */
+    getTransferred(): TransferredMedia | undefined {
+        const transferred = this.transferred;
+        return transferred ? { sha256: transferred.sha256, key: transferred.key, bytes: transferred.bytes } : undefined;
+    }
+
+    /** OPS-275: the private camera/screen composite, present only for a video recording. */
+    getTransferredVideo(): TransferredMedia | undefined {
+        return this.transferred?.video;
     }
 
     async stop(options: { quarantine: true; onStopped?: () => void }): Promise<void> {
@@ -161,7 +174,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
             async () => {
                 await this.livekit.stopRecording(egressId);
                 if (!(await this.confirmStopped(egressId, room, 15))) throw new Error("audio_egress_stop_unconfirmed");
-                this.finalArtifact = await this.livekit.getFinalAudioArtifact(egressId, room, recordingId);
+                this.finalArtifact = await this.livekit.getFinalAudioArtifact(egressId, room, recordingId, this.video);
                 options.onStopped?.();
             },
             (name) => this.livekit.deleteRecordingRoomAndConfirm(name),
@@ -169,6 +182,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         const artifact = this.finalArtifact;
         if (!artifact || !this.transfer) throw new Error("audio_transfer_unavailable");
         const copied = await this.transfer(recordingId, artifact);
+        if (this.video && !copied.video) throw new Error("video_transfer_unavailable");
         this.transferred = copied;
         this.access = undefined;
         this.egressId = undefined;

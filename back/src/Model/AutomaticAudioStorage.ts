@@ -1,5 +1,5 @@
 import { S3Client } from "@aws-sdk/client-s3";
-import { transferAutomaticAudio } from "./AutomaticAudioTransfer";
+import { transferAutomaticAudio, type TransferredAutomaticMedia } from "./AutomaticAudioTransfer";
 import type { FinalAudioArtifact } from "./AutomaticAudioArtifact";
 
 function endpoint(value: string | undefined, requireTls: boolean): string | undefined {
@@ -23,7 +23,7 @@ function endpoint(value: string | undefined, requireTls: boolean): string | unde
 /** Invalid or missing dedicated secrets leave automatic recording disabled. */
 export function createAutomaticAudioTransfer(
     env: NodeJS.ProcessEnv,
-): ((id: string, artifact: FinalAudioArtifact) => Promise<{ sha256: string; key: string; bytes: number }>) | undefined {
+): ((id: string, artifact: FinalAudioArtifact) => Promise<TransferredAutomaticMedia>) | undefined {
     const sourceEndpoint = endpoint(env.RAYVEN_AUTO_AUDIO_S3_ENDPOINT, false);
     const destinationEndpoint = endpoint(env.RAYVEN_AUTO_AUDIO_R2_ENDPOINT, true);
     const sourceBucket = env.RAYVEN_AUTO_AUDIO_S3_BUCKET;
@@ -61,5 +61,13 @@ export function createAutomaticAudioTransfer(
         credentials: { accessKeyId: destinationAccess, secretAccessKey: destinationSecret },
     });
     return (recordingId, artifact) =>
-        transferAutomaticAudio({ source, destination, sourceBucket, destinationBucket, recordingId, artifact });
+        transferAutomaticAudio({
+            source,
+            destination,
+            sourceBucket,
+            destinationBucket,
+            recordingId,
+            artifact,
+            video: env.RAYVEN_AUTO_AUDIO_ONLY === "true" && env.RAYVEN_AUTO_MEDIA_VIDEO === "true",
+        });
 }

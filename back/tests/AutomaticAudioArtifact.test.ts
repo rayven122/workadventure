@@ -22,4 +22,11 @@ describe("completed audio artifact", () => {
         const empty = info(); empty.fileResults[0].size = 0n;
         expect(() => readFinalAudioArtifact(empty, "e1", "room", id)).toThrow();
     });
+    it("accepts a video composite only when video is expected, and never an audio one in its place (OPS-275)", () => {
+        const video = info();
+        if (video.request.case === "roomComposite") video.request.value.audioOnly = false;
+        expect(() => readFinalAudioArtifact(video, "e1", "room", id)).toThrow("audio_egress_not_complete");
+        expect(readFinalAudioArtifact(video, "e1", "room", id, true).bytes).toBe(20);
+        expect(() => readFinalAudioArtifact(info(), "e1", "room", id, true)).toThrow("audio_egress_not_complete");
+    });
 });

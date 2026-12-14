@@ -33,7 +33,7 @@ import { DedicatedAudioRoomDriver } from "./DedicatedAudioRoomDriver";
 import { automaticAudioFrontendUrl } from "./AutomaticAudioFrontendUrl";
 import { createAutomaticAudioTransfer } from "./AutomaticAudioStorage";
 import { AutomaticAudioLifecycle } from "./AutomaticAudioLifecycle";
-import { AutomaticAudioJournal } from "./AutomaticAudioJournal";
+import { AutomaticAudioJournal, type RecordingSchedule } from "./AutomaticAudioJournal";
 import { RecordingMembershipHistory } from "./RecordingMembershipHistory";
 import { JournaledAudioDriver } from "./JournaledAudioDriver";
 import { LiveKitService } from "./Services/LivekitService";
@@ -71,6 +71,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         private readonly isVerifiedBubbleMember: (uuid: string) => boolean = () => false,
         isVerifiedBubble = false,
         isScheduledRecording = false,
+        resolveRecordingSchedule?: () => Promise<RecordingSchedule | undefined>,
     ) {
         this.name = name;
         this.users = new Map<SpacesWatcher, Map<SpaceUser["spaceUserId"], SpaceUser>>();
@@ -87,7 +88,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             process.env.RAYVEN_AUTO_AUDIO_ENABLED === "true" &&
             process.env.RAYVEN_AUTO_AUDIO_ONLY === "true" &&
             process.env.RAYVEN_AUTO_AUDIO_DEDICATED_ROOM === "true" &&
-            isScheduledRecording &&
+            // OPS-275: unscheduled recording is opt-in and always stays admin-only in the ledger.
+            (isScheduledRecording || process.env.RAYVEN_AUTO_AUDIO_UNSCHEDULED_ENABLED === "true") &&
             isVerifiedBubble &&
             Boolean(journalUrl && journalKey && journalClientId && journalClientSecret) &&
             Boolean(LIVEKIT_HOST && LIVEKIT_API_KEY && LIVEKIT_API_SECRET && PLAY_URL && frontendUrl && transfer);
@@ -233,6 +235,11 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                                           process.env.RAYVEN_AUTO_AUDIO_HISTORY_DURING_STOP === "true" &&
                                           process.env.RAYVEN_AUTO_AUDIO_RECEIPT_ENABLED === "true",
                                       process.env.RAYVEN_AUTO_AUDIO_RELEASE_ENABLED === "true",
+                                      {
+                                          getTransferredVideo: () => driver.getTransferredVideo(),
+                                          resolveSchedule: resolveRecordingSchedule,
+                                          allowStage: process.env.RAYVEN_AUTO_AUDIO_RECEIPT_ENABLED === "true",
+                                      },
                                   )),
                               ),
                           };

@@ -1,5 +1,5 @@
 import type { AudioLifecycleDriver, AudioParticipant } from "./AutomaticAudioLifecycle";
-import type { AutomaticAudioJournal, QuarantinedAudioProof } from "./AutomaticAudioJournal";
+import type { AutomaticAudioJournal, QuarantinedAudioProof, RecordingSchedule } from "./AutomaticAudioJournal";
 
 /**
  * Coordinates recording with a durable quarantine journal. The journal is not
@@ -28,11 +28,26 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         private readonly captureDuringStop = false,
         private readonly allowQuarantinedReceipt = false,
         private readonly allowRelease = false,
+        private readonly media: {
+            /** OPS-275: the private video object copied with the audio, if any. */
+            getTransferredVideo?: () => { sha256: string; key: string; bytes: number } | undefined;
+            /** Resolve the reservation at start; a missing or failed lookup records unscheduled (admin-only). */
+            resolveSchedule?: () => Promise<RecordingSchedule | undefined>;
+            /** Create the admin-only ledger meeting when the receipt is not released. */
+            allowStage?: boolean;
+        } = {},
     ) {}
 
     async start(participants: readonly AudioParticipant[]): Promise<void> {
         if (this.failed || this.current) throw new Error("audio_journal_unresolved");
+        let schedule: RecordingSchedule | undefined;
+        try {
+            schedule = await this.media.resolveSchedule?.();
+        } catch {
+            schedule = undefined;
+        }
         const journal = this.createJournal();
+        if (schedule) journal.bindSchedule(schedule);
         const revision = this.membershipRevision();
         // No Egress request is allowed until the durable intent is acknowledged.
         try {
@@ -200,12 +215,23 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             await journal.closed(egressId, output);
             // Receipt acceptance alone remains private. Publication independently
             // checks Access identity and the active ATS directory.
-            if (eligible && proof && !this.evidencePoisoned) await journal.sendQuarantinedReceipt(proof, output);
-            if (eligible && proof && !this.evidencePoisoned && this.allowRelease) {
-                try {
-                    await journal.releaseQuarantinedReceipt(proof, output);
-                } catch {
-                    console.error("automatic_audio_release_pending");
+            const video = this.media.getTransferredVideo?.();
+            if (eligible && proof && !this.evidencePoisoned) await journal.sendQuarantinedReceipt(proof, output, video);
+            if (eligible && proof && !this.evidencePoisoned) {
+                // Only a reservation-bound recording may ask for publication (which also
+                // stages it). An unscheduled one is staged for administrators only.
+                if (journal.scheduled && this.allowRelease) {
+                    try {
+                        await journal.releaseQuarantinedReceipt(proof, output, video);
+                    } catch {
+                        console.error("automatic_audio_release_pending");
+                    }
+                } else if (this.media.allowStage) {
+                    try {
+                        await journal.stageQuarantinedReceipt(proof, output, video);
+                    } catch {
+                        console.error("automatic_audio_stage_pending");
+                    }
                 }
             }
             this.current = undefined;

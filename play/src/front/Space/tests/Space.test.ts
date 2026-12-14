@@ -28,6 +28,7 @@ vi.mock("../../Livekit/AutomaticAudioPublisher", () => ({
         start = audioRecordingMocks.start;
         stop = audioRecordingMocks.stop;
         updateStream = audioRecordingMocks.updateStream;
+        updateScreen = vi.fn().mockResolvedValue(undefined);
         destroy = audioRecordingMocks.destroy;
     },
 }));

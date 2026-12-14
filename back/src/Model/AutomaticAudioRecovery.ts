@@ -167,7 +167,8 @@ export class AutomaticAudioRecovery {
             digest(candidate.roomName) === row.roomHash &&
             (!row.egressHash || digest(`workadventure-egress\0${candidate.egressId}`) === row.egressHash) &&
             candidate.request.case === "roomComposite" &&
-            candidate.request.value.audioOnly &&
+            // OPS-275: a video recording uses the same dedicated room, without audioOnly.
+            (candidate.request.value.audioOnly || process.env.RAYVEN_AUTO_MEDIA_VIDEO === "true") &&
             (active.has(candidate.status) || terminal.has(candidate.status)),
         );
     }

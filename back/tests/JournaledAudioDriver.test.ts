@@ -6,7 +6,7 @@ const members = [{ spaceUserId: "a", subject: "user:a", email: "a@example.test" 
 const output = { sha256: "a".repeat(64), key: "audio/test.m4a", bytes: 5 };
 
 function setup() {
-    const journal = { sendQuarantinedReceipt: vi.fn().mockResolvedValue(undefined), releaseQuarantinedReceipt: vi.fn().mockResolvedValue(undefined), intent: vi.fn().mockResolvedValue(undefined), members: vi.fn().mockResolvedValue(undefined), heartbeat: vi.fn().mockResolvedValue(undefined), dirty: vi.fn().mockResolvedValue(undefined), closed: vi.fn().mockResolvedValue(undefined) };
+    const journal = { scheduled: true, bindSchedule: vi.fn(), stageQuarantinedReceipt: vi.fn().mockResolvedValue(undefined), sendQuarantinedReceipt: vi.fn().mockResolvedValue(undefined), releaseQuarantinedReceipt: vi.fn().mockResolvedValue(undefined), intent: vi.fn().mockResolvedValue(undefined), members: vi.fn().mockResolvedValue(undefined), heartbeat: vi.fn().mockResolvedValue(undefined), dirty: vi.fn().mockResolvedValue(undefined), closed: vi.fn().mockResolvedValue(undefined) };
     const driver = { start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined),
         verifyRunning: vi.fn().mockResolvedValue(undefined) };
     const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal, () => "egress", () => 0, () => output);
@@ -117,7 +117,7 @@ describe("journaled automatic audio", () => {
         await wrapped.start(members);
         await wrapped.stop({ quarantine: true });
         expect(journal.dirty).not.toHaveBeenCalled();
-        expect(journal.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output);
+        expect(journal.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output, undefined);
         expect(journal.closed.mock.invocationCallOrder[0]).toBeLessThan(journal.sendQuarantinedReceipt.mock.invocationCallOrder[0]);
     });
 
@@ -128,9 +128,52 @@ describe("journaled automatic audio", () => {
             () => "egress", () => 0, () => output, async () => proof, async () => undefined, true, true, true);
         await wrapped.start(members);
         await wrapped.stop({ quarantine: true });
-        expect(journal.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output);
-        expect(journal.releaseQuarantinedReceipt).toHaveBeenCalledWith(proof, output);
+        expect(journal.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output, undefined);
+        expect(journal.releaseQuarantinedReceipt).toHaveBeenCalledWith(proof, output, undefined);
         expect(journal.sendQuarantinedReceipt.mock.invocationCallOrder[0]).toBeLessThan(journal.releaseQuarantinedReceipt.mock.invocationCallOrder[0]);
+    });
+
+    it("stages an unscheduled recording for administrators and never releases it (OPS-275)", async () => {
+        const { journal, driver } = setup();
+        journal.scheduled = false;
+        const proof = { startedAt: 10, endedAt: 20, participants: [{ subject: "user:a", joinedAt: 10, leftAt: 20, authenticated: true as const }] };
+        const video = { sha256: "b".repeat(64), key: "video/x.mp4", bytes: 9 };
+        const resolveSchedule = vi.fn().mockResolvedValue(undefined);
+        const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal,
+            () => "egress", () => 0, () => output, async () => proof, async () => undefined, true, true, true,
+            { getTransferredVideo: () => video, resolveSchedule, allowStage: true });
+        await wrapped.start(members);
+        await wrapped.stop({ quarantine: true });
+        expect(resolveSchedule).toHaveBeenCalledOnce();
+        expect(journal.bindSchedule).not.toHaveBeenCalled();
+        expect(journal.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output, video);
+        expect(journal.stageQuarantinedReceipt).toHaveBeenCalledWith(proof, output, video);
+        expect(journal.releaseQuarantinedReceipt).not.toHaveBeenCalled();
+    });
+
+    it("binds a resolved reservation before the intent and releases it (OPS-275)", async () => {
+        const { journal, driver } = setup();
+        const proof = { startedAt: 10, endedAt: 20, participants: [{ subject: "user:a", joinedAt: 10, leftAt: 20, authenticated: true as const }] };
+        const schedule = { scheduleId: "12345678-1234-4123-8123-123456789abc", scheduleKey: "c".repeat(64) };
+        const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal,
+            () => "egress", () => 0, () => output, async () => proof, async () => undefined, true, true, true,
+            { resolveSchedule: async () => schedule, allowStage: true });
+        await wrapped.start(members);
+        expect(journal.bindSchedule).toHaveBeenCalledWith(schedule);
+        expect(journal.bindSchedule.mock.invocationCallOrder[0]).toBeLessThan(journal.intent.mock.invocationCallOrder[0]);
+        await wrapped.stop({ quarantine: true });
+        expect(journal.releaseQuarantinedReceipt).toHaveBeenCalledWith(proof, output, undefined);
+        expect(journal.stageQuarantinedReceipt).not.toHaveBeenCalled();
+    });
+
+    it("records unscheduled when the reservation lookup fails (OPS-275)", async () => {
+        const { journal, driver } = setup();
+        const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal,
+            () => "egress", () => 0, () => output, undefined, undefined, false, false, false,
+            { resolveSchedule: async () => { throw new Error("unavailable"); } });
+        await wrapped.start(members);
+        expect(journal.bindSchedule).not.toHaveBeenCalled();
+        expect(journal.intent).toHaveBeenCalledOnce();
     });
 
     it("keeps a recording private if release confirmation fails", async () => {
@@ -143,8 +186,8 @@ describe("journaled automatic audio", () => {
                 () => "egress", () => 0, () => output, async () => proof, async () => undefined, true, true, true);
             await wrapped.start(members);
             await expect(wrapped.stop({ quarantine: true })).resolves.toBeUndefined();
-            expect(journal.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output);
-            expect(journal.releaseQuarantinedReceipt).toHaveBeenCalledWith(proof, output);
+            expect(journal.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output, undefined);
+            expect(journal.releaseQuarantinedReceipt).toHaveBeenCalledWith(proof, output, undefined);
         } finally { quiet.mockRestore(); }
     });
 

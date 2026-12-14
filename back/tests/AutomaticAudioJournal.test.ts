@@ -1,7 +1,7 @@
 import { jwtVerify } from "jose";
 import { describe, expect, it, vi } from "vitest";
 import { AutomaticAudioJournal } from "../src/Model/AutomaticAudioJournal";
-import { audioTargetKey } from "../src/Model/AutomaticAudioArtifact";
+import { audioTargetKey, mediaTargetKey } from "../src/Model/AutomaticAudioArtifact";
 
 const key = "test-only-key-which-is-more-than-32-bytes";
 const now = 1_800_000_000;
@@ -93,6 +93,7 @@ describe("automatic audio journal", () => {
             return Response.json({ recordingId: payload.recordingId, sequence: payload.sequence, status: payload.kind === "closed" ? "closed" : "recording" });
         });
         const journal = new AutomaticAudioJournal("https://mtg.example/", key, "room", request, () => now);
+        journal.bindSchedule({ scheduleId: "12345678-1234-4123-8123-123456789abc", scheduleKey: "c".repeat(64) });
         await journal.intent(members);
         const room = "rayven-recording-12345678-1234-4123-8123-123456789abc";
         await journal.room(room); await journal.started(room, "EG_123");
@@ -103,6 +104,63 @@ describe("automatic audio journal", () => {
         await journal.releaseQuarantinedReceipt(proof, output);
         expect(requests.at(-1)?.url).toBe("https://mtg.example/v2/workadventure/release");
         expect(requests.at(-1)?.payload).toMatchObject({ membershipComplete: true, stoppedCleanly: true, contentSha256: output.sha256 });
+    });
+
+    it("signs receipt v3 with the reservation and media, and stages an unscheduled one (OPS-275)", async () => {
+        const requests: { url: string; payload: Record<string, unknown> }[] = [];
+        const request = vi.fn<typeof fetch>(async (url, init) => {
+            const { payload } = await jwtVerify(String(init?.body), new TextEncoder().encode(key), {
+                algorithms: ["HS256"], issuer: "rayven-workadventure-recording", audience: "rayven-meetings-workadventure", currentDate: new Date(now * 1000),
+            });
+            requests.push({ url: String(url), payload });
+            if (String(url).endsWith("/receipts")) return Response.json({ status: "quarantined" }, { status: 202 });
+            if (String(url).endsWith("/stage")) return Response.json({ status: "staged", meetingId: "m" }, { status: 202 });
+            if (String(url).endsWith("/release")) return Response.json({ status: "released" });
+            return Response.json({ recordingId: payload.recordingId, sequence: payload.sequence, status: payload.kind === "closed" ? "closed" : "recording" });
+        });
+        const run = async (schedule?: { scheduleId: string; scheduleKey: string }) => {
+            const journal = new AutomaticAudioJournal("https://mtg.example/", key, "room", request, () => now);
+            if (schedule) journal.bindSchedule(schedule);
+            await journal.intent(members);
+            const room = "rayven-recording-12345678-1234-4123-8123-123456789abc";
+            await journal.room(room); await journal.started(room, "EG_123");
+            const output = { sha256: "a".repeat(64), key: audioTargetKey(journal.recordingId), bytes: 5 };
+            const video = { sha256: "b".repeat(64), key: mediaTargetKey(journal.recordingId, "video"), bytes: 50 };
+            const proof = { startedAt: now - 10, endedAt: now - 1, participants: [{ subject: "user:one", joinedAt: now - 10, leftAt: now - 1, authenticated: true as const }] };
+            await journal.closed("EG_123", output);
+            await journal.sendQuarantinedReceipt(proof, output, video);
+            return { journal, output, video, proof };
+        };
+        const unscheduled = await run();
+        expect(unscheduled.journal.scheduled).toBe(false);
+        await unscheduled.journal.stageQuarantinedReceipt(unscheduled.proof, unscheduled.output, unscheduled.video);
+        await expect(unscheduled.journal.releaseQuarantinedReceipt(unscheduled.proof, unscheduled.output)).rejects.toThrow("audio_release_unscheduled");
+        const staged = requests.at(-1);
+        expect(staged?.url).toBe("https://mtg.example/v2/workadventure/stage");
+        expect(staged?.payload).toMatchObject({ version: 3, contentSha256: "a".repeat(64),
+            media: { audio: { sha256: "a".repeat(64), bytes: 5 }, video: { sha256: "b".repeat(64), bytes: 50, format: "mp4" } } });
+        expect(staged?.payload).not.toHaveProperty("scheduleId");
+        expect(staged?.payload).not.toHaveProperty("scheduleKey");
+        expect(staged?.payload.media).not.toHaveProperty("screen");
+
+        const schedule = { scheduleId: "12345678-1234-4123-8123-123456789abc", scheduleKey: "c".repeat(64) };
+        const scheduled = await run(schedule);
+        await scheduled.journal.releaseQuarantinedReceipt(scheduled.proof, scheduled.output, scheduled.video);
+        expect(requests.at(-1)?.url).toBe("https://mtg.example/v2/workadventure/release");
+        expect(requests.at(-1)?.payload).toMatchObject({ version: 3, ...schedule });
+    });
+
+    it("refuses an invalid reservation or a late binding (OPS-275)", async () => {
+        const request = vi.fn<typeof fetch>(async (_url, init) => {
+            const { payload } = await jwtVerify(String(init?.body), new TextEncoder().encode(key), {
+                algorithms: ["HS256"], issuer: "rayven-workadventure-recording", audience: "rayven-meetings-workadventure", currentDate: new Date(now * 1000),
+            });
+            return Response.json({ recordingId: payload.recordingId, sequence: payload.sequence, status: "recording" });
+        });
+        const journal = new AutomaticAudioJournal("https://mtg.example/", key, "room", request, () => now);
+        expect(() => journal.bindSchedule({ scheduleId: "x", scheduleKey: "c".repeat(64) })).toThrow("audio_journal_schedule_invalid");
+        await journal.intent(members);
+        expect(() => journal.bindSchedule({ scheduleId: "12345678-1234-4123-8123-123456789abc", scheduleKey: "c".repeat(64) })).toThrow("audio_journal_schedule_invalid");
     });
 
     it("never signs a completed receipt after a dirty transition", async () => {

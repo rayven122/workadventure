@@ -1,10 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import { SignJWT } from "jose";
 import type { AudioParticipant } from "./AutomaticAudioLifecycle";
-import { audioTargetKey } from "./AutomaticAudioArtifact";
+import { audioTargetKey, mediaTargetKey } from "./AutomaticAudioArtifact";
 
 type JournalKind = "intent" | "members" | "room" | "started" | "heartbeat" | "dirty" | "closed";
 type JournalState = "new" | "recording" | "dirty" | "closed" | "failed";
+/** OPS-275: the ledger reservation a recording was matched to, from server-held map data only. */
+export type RecordingSchedule = { scheduleId: string; scheduleKey: string };
+type MediaOutput = { sha256: string; key: string; bytes: number };
 export type QuarantinedAudioProof = {
     startedAt: number;
     endedAt: number;
@@ -27,6 +30,7 @@ export class AutomaticAudioJournal {
     private membersCount = 0;
     private roomHash: string | undefined;
     private egressId: string | undefined;
+    private schedule: RecordingSchedule | undefined;
     private pending: Promise<void> = Promise.resolve();
 
     constructor(
@@ -51,6 +55,26 @@ export class AutomaticAudioJournal {
         if (Buffer.byteLength(signingKey, "utf8") < 32 || !spaceName) throw new Error("audio_journal_config_invalid");
         this.endpoint = new URL("/v2/workadventure/sessions/events", origin);
         this.spaceId = createHash("sha256").update(spaceName).digest("hex");
+    }
+
+    /**
+     * Bind the reservation before the durable intent. Without one the receipt v3
+     * omits both schedule fields, and the ledger keeps the recording admin-only.
+     */
+    bindSchedule(schedule: RecordingSchedule): void {
+        if (
+            this.state !== "new" ||
+            this.sequence !== 0 ||
+            this.schedule ||
+            !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(schedule.scheduleId) ||
+            !/^[a-f0-9]{64}$/.test(schedule.scheduleKey)
+        )
+            throw new Error("audio_journal_schedule_invalid");
+        this.schedule = { scheduleId: schedule.scheduleId, scheduleKey: schedule.scheduleKey };
+    }
+
+    get scheduled(): boolean {
+        return Boolean(this.schedule);
     }
 
     intent(participants: readonly AudioParticipant[]): Promise<void> {
@@ -167,24 +191,13 @@ export class AutomaticAudioJournal {
     /** Send a completed proof only to the quarantine endpoint. It never grants ACLs. */
     async sendQuarantinedReceipt(
         proof: QuarantinedAudioProof,
-        output: { sha256: string; key: string; bytes: number },
+        output: MediaOutput,
+        video?: MediaOutput,
     ): Promise<void> {
-        const token = await this.createReceipt(proof, output);
-        const response = await this.request(new URL("/v2/workadventure/receipts", this.endpoint), {
-            method: "POST",
-            headers: {
-                "content-type": "text/plain",
-                ...(this.access
-                    ? {
-                          "CF-Access-Client-Id": this.access.clientId,
-                          "CF-Access-Client-Secret": this.access.clientSecret,
-                      }
-                    : {}),
-            },
-            body: token,
-            redirect: "error",
-            signal: AbortSignal.timeout(10_000),
-        });
+        const response = await this.submit(
+            "/v2/workadventure/receipts",
+            await this.createReceipt(proof, output, video),
+        );
         if (response.status !== 202) throw new Error("audio_receipt_unconfirmed");
         const ack: unknown = await response.json();
         if (!ack || typeof ack !== "object" || !("status" in ack) || ack.status !== "quarantined")
@@ -192,16 +205,41 @@ export class AutomaticAudioJournal {
     }
 
     /**
+     * OPS-275: create the admin-only ledger meeting from the quarantined receipt.
+     * Used for unscheduled recordings, which are never released automatically.
+     */
+    async stageQuarantinedReceipt(
+        proof: QuarantinedAudioProof,
+        output: MediaOutput,
+        video?: MediaOutput,
+    ): Promise<void> {
+        const response = await this.submit("/v2/workadventure/stage", await this.createReceipt(proof, output, video));
+        if (response.status !== 202) throw new Error("audio_stage_unconfirmed");
+        const ack: unknown = await response.json();
+        if (!ack || typeof ack !== "object" || !("status" in ack) || ack.status !== "staged")
+            throw new Error("audio_stage_unconfirmed");
+    }
+
+    /**
      * Requests ACL publication only after the same signed receipt has been
-     * quarantined. The ledger independently verifies Access identity and the
-     * active ATS directory; a failure leaves the recording private.
+     * quarantined. The ledger independently verifies Access identity, the
+     * active ATS directory and the reservation; a failure leaves it private.
      */
     async releaseQuarantinedReceipt(
         proof: QuarantinedAudioProof,
-        output: { sha256: string; key: string; bytes: number },
+        output: MediaOutput,
+        video?: MediaOutput,
     ): Promise<void> {
-        const token = await this.createReceipt(proof, output);
-        const response = await this.request(new URL("/v2/workadventure/release", this.endpoint), {
+        if (!this.schedule) throw new Error("audio_release_unscheduled");
+        const response = await this.submit("/v2/workadventure/release", await this.createReceipt(proof, output, video));
+        if (!response.ok) throw new Error("audio_release_unconfirmed");
+        const ack: unknown = await response.json();
+        if (!ack || typeof ack !== "object" || !("status" in ack) || ack.status !== "released")
+            throw new Error("audio_release_unconfirmed");
+    }
+
+    private submit(path: string, token: string): Promise<Response> {
+        return this.request(new URL(path, this.endpoint), {
             method: "POST",
             headers: {
                 "content-type": "text/plain",
@@ -216,15 +254,13 @@ export class AutomaticAudioJournal {
             redirect: "error",
             signal: AbortSignal.timeout(10_000),
         });
-        if (!response.ok) throw new Error("audio_release_unconfirmed");
-        const ack: unknown = await response.json();
-        if (!ack || typeof ack !== "object" || !("status" in ack) || ack.status !== "released")
-            throw new Error("audio_release_unconfirmed");
     }
 
+    /** Receipt v3: v2 fields plus the optional reservation and the private media summaries. */
     private async createReceipt(
         proof: QuarantinedAudioProof,
-        output: { sha256: string; key: string; bytes: number },
+        output: MediaOutput,
+        video?: MediaOutput,
     ): Promise<string> {
         const at = this.now();
         if (
@@ -236,6 +272,11 @@ export class AutomaticAudioJournal {
             !/^[a-f0-9]{64}$/.test(output.sha256) ||
             !Number.isSafeInteger(output.bytes) ||
             output.bytes <= 0 ||
+            (video &&
+                (video.key !== mediaTargetKey(this.recordingId, "video") ||
+                    !/^[a-f0-9]{64}$/.test(video.sha256) ||
+                    !Number.isSafeInteger(video.bytes) ||
+                    video.bytes <= 0)) ||
             !Number.isSafeInteger(proof.startedAt) ||
             !Number.isSafeInteger(proof.endedAt) ||
             proof.startedAt <= 0 ||
@@ -256,7 +297,7 @@ export class AutomaticAudioJournal {
         )
             throw new Error("audio_receipt_invalid");
         return new SignJWT({
-            version: 2,
+            version: 3,
             recordingId: this.recordingId,
             spaceId: this.spaceId,
             egressId: this.egressId,
@@ -267,6 +308,11 @@ export class AutomaticAudioJournal {
             participants: proof.participants,
             membershipComplete: true,
             stoppedCleanly: true,
+            ...(this.schedule ? { scheduleId: this.schedule.scheduleId, scheduleKey: this.schedule.scheduleKey } : {}),
+            media: {
+                audio: { sha256: output.sha256, bytes: output.bytes },
+                ...(video ? { video: { sha256: video.sha256, bytes: video.bytes, format: "mp4" } } : {}),
+            },
         })
             .setProtectedHeader({ alg: "HS256" })
             .setIssuer("rayven-workadventure-recording")

@@ -53,6 +53,27 @@ describe("dedicated audio room", () => {
         expect(f.driver.getTransferred()?.bytes).toBe(5);
         expect(f.livekit.stopRecording.mock.invocationCallOrder[0]).toBeLessThan(f.livekit.deleteRecordingRoomAndConfirm.mock.invocationCallOrder[0]);
     });
+    it("records the camera/screen composite and keeps its private video object when video is enabled (OPS-275)", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
+        vi.stubEnv("RAYVEN_AUTO_MEDIA_VIDEO", "true");
+        const f = setup();
+        const video = { sha256: "b".repeat(64), key: "video/private.mp4", bytes: 50 };
+        f.transfer.mockResolvedValue({ sha256: "a".repeat(64), key: "audio/private.m4a", bytes: 5, video });
+        await f.driver.start(members, recordingId, f.journal);
+        expect(f.livekit.startRecording.mock.calls[0].slice(4)).toEqual(["grid", false, true]);
+        await f.driver.stop({ quarantine: true });
+        expect(f.livekit.getFinalAudioArtifact.mock.calls[0][3]).toBe(true);
+        expect(f.driver.getTransferred()).toEqual({ sha256: "a".repeat(64), key: "audio/private.m4a", bytes: 5 });
+        expect(f.driver.getTransferredVideo()).toEqual(video);
+    });
+    it("fails closed when a video recording produced no video object (OPS-275)", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
+        vi.stubEnv("RAYVEN_AUTO_MEDIA_VIDEO", "true");
+        const f = setup();
+        await f.driver.start(members, recordingId, f.journal);
+        await expect(f.driver.stop({ quarantine: true })).rejects.toThrow("video_transfer_unavailable");
+        expect(f.driver.getTransferred()).toBeUndefined();
+    });
     it("never starts when a member cannot be resolved or participants do not join", async () => {
         vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
         const f = setup();

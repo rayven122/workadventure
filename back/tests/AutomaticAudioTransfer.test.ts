@@ -74,6 +74,30 @@ describe("private audio transfer", () => {
         expect(result.bytes).toBe(converted.length);
         expect(result.sha256).toBe(createHash("sha256").update(converted).digest("hex"));
     });
+    it("copies the untouched source MP4 to the private video key with its checksum (OPS-275)", async () => {
+        const f = setup();
+        const keys: string[] = [];
+        f.dest.send.mockImplementation(async (command: unknown) => {
+            if (command instanceof PutObjectCommand) {
+                keys.push(String(command.input.Key));
+                expect(command.input.IfNoneMatch).toBe("*");
+                expect(command.input.ChecksumSHA256).toBe(checksum);
+                return {};
+            }
+            if (command instanceof HeadObjectCommand) return { ContentLength: body.length, ChecksumSHA256: checksum };
+            throw new Error("unexpected command");
+        });
+        const result = await transferAutomaticAudio({ ...f.options, video: true });
+        expect(keys[0]).toMatch(/^audio\/.*\.m4a$/);
+        expect(keys[1]).toBe(result.video?.key);
+        expect(result.video).toEqual({ sha256: createHash("sha256").update(body).digest("hex"), key: expect.stringMatching(/^video\/[0-9a-f-]{36}\.mp4$/), bytes: body.length });
+        expect(result.video?.key.slice(6)).toBe(result.key.slice(6, -4) + ".mp4");
+    });
+    it("never copies a video from an audio-only m4a source (OPS-275)", async () => {
+        const f = setup();
+        const m4a = { ...artifact, sourceKey: `quarantine/${id}.m4a` };
+        await expect(transferAutomaticAudio({ ...f.options, artifact: m4a, video: true })).rejects.toThrow("video_source_invalid");
+    });
     it("does not publish when conversion fails", async () => {
         const f = setup();
         await expect(transferAutomaticAudio({ ...f.options, encode: async () => { throw new Error("encode_failed"); } })).rejects.toThrow("encode_failed");
@@ -93,6 +117,6 @@ describe("private audio transfer", () => {
     it("rejects a destination whose recorded checksum differs", async () => {
         const f = setup();
         f.head.checksum = "different";
-        await expect(transferAutomaticAudio(f.options)).rejects.toThrow("audio_destination_checksum_mismatch");
+        await expect(transferAutomaticAudio(f.options)).rejects.toThrow("media_destination_checksum_mismatch");
     });
 });

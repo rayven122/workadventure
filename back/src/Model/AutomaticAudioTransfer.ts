@@ -9,24 +9,49 @@ import { pipeline } from "node:stream/promises";
 import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
 import { audioTargetKey, mediaTargetKey, type FinalAudioArtifact } from "./AutomaticAudioArtifact";
 
-/** Transfers an already-isolated MP4 without re-encoding, using immutable R2 writes. */
-export async function transferAutomaticVideo(options: {
-    source: S3Client; sourceBucket: string; destination: S3Client; destinationBucket: string;
-    recordingId: string; sourceKey: string; bytes: number; kind: "video" | "screen";
-}): Promise<{ sha256: string; key: string; bytes: number }> {
-    const { source, destination, sourceBucket, destinationBucket, recordingId, sourceKey, bytes, kind } = options;
-    if (!sourceBucket || !destinationBucket || sourceBucket === destinationBucket || !sourceKey.startsWith("quarantine/") || !Number.isSafeInteger(bytes) || bytes <= 0 || bytes > 2 * 1024 ** 3)
-        throw new Error("video_transfer_config_invalid");
-    const input = await source.send(new GetObjectCommand({ Bucket: sourceBucket, Key: sourceKey }));
-    if (!(input.Body instanceof Readable) || (input.ContentLength !== undefined && input.ContentLength !== bytes)) throw new Error("video_source_invalid");
-    const chunks: Buffer[] = []; let received = 0;
-    for await (const chunk of input.Body) { const value = Buffer.from(chunk); received += value.length; if (received > bytes) throw new Error("video_source_size_mismatch"); chunks.push(value); }
-    if (received !== bytes) throw new Error("video_source_size_mismatch");
-    const body = Buffer.concat(chunks); const sha = createHash("sha256").update(body).digest(); const checksum = sha.toString("base64"); const key = mediaTargetKey(recordingId, kind);
-    try { await destination.send(new PutObjectCommand({ Bucket: destinationBucket, Key: key, Body: body, ContentLength: bytes, ContentType: "video/mp4", ChecksumSHA256: checksum, IfNoneMatch: "*" })); }
-    catch (error) { const head = await destination.send(new HeadObjectCommand({ Bucket: destinationBucket, Key: key, ChecksumMode: "ENABLED" })); if (head.ContentLength !== bytes || head.ChecksumSHA256 !== checksum) throw error; }
-    const head = await destination.send(new HeadObjectCommand({ Bucket: destinationBucket, Key: key, ChecksumMode: "ENABLED" }));
-    if (head.ContentLength !== bytes || head.ChecksumSHA256 !== checksum) throw new Error("video_destination_checksum_mismatch");
+export type TransferredMedia = { sha256: string; key: string; bytes: number };
+export type TransferredAutomaticMedia = TransferredMedia & { video?: TransferredMedia };
+
+async function sha256Of(path: string): Promise<Buffer> {
+    const digest = createHash("sha256");
+    for await (const chunk of createReadStream(path)) digest.update(chunk as Buffer);
+    return digest.digest();
+}
+
+/** Upload once with IfNoneMatch and accept a retry only when the stored full-object checksum matches. */
+async function putImmutable(
+    destination: S3Client,
+    bucket: string,
+    key: string,
+    path: string,
+    bytes: number,
+    contentType: string,
+): Promise<TransferredMedia> {
+    const sha = await sha256Of(path);
+    const checksum = sha.toString("base64");
+    try {
+        await destination.send(
+            new PutObjectCommand({
+                Bucket: bucket,
+                Key: key,
+                Body: createReadStream(path),
+                ContentLength: bytes,
+                ContentType: contentType,
+                ChecksumSHA256: checksum,
+                IfNoneMatch: "*",
+            }),
+        );
+    } catch (error) {
+        // A retry may see a previously uploaded immutable object. Never
+        // overwrite it; accept only the exact full-object checksum.
+        const head = await destination.send(
+            new HeadObjectCommand({ Bucket: bucket, Key: key, ChecksumMode: "ENABLED" }),
+        );
+        if (head.ContentLength !== bytes || head.ChecksumSHA256 !== checksum) throw error;
+    }
+    const head = await destination.send(new HeadObjectCommand({ Bucket: bucket, Key: key, ChecksumMode: "ENABLED" }));
+    if (head.ContentLength !== bytes || head.ChecksumSHA256 !== checksum)
+        throw new Error("media_destination_checksum_mismatch");
     return { sha256: sha.toString("hex"), key, bytes };
 }
 
@@ -53,7 +78,9 @@ export async function transferAutomaticAudio(options: {
     recordingId: string;
     artifact: FinalAudioArtifact;
     encode?: (input: string, output: string) => Promise<void>;
-}): Promise<{ sha256: string; key: string; bytes: number }> {
+    /** OPS-275: also copy the source MP4 as the private video object. */
+    video?: boolean;
+}): Promise<TransferredAutomaticMedia> {
     const { source, destination, sourceBucket, destinationBucket, recordingId, artifact } = options;
     if (
         !sourceBucket ||
@@ -61,7 +88,8 @@ export async function transferAutomaticAudio(options: {
         sourceBucket === destinationBucket ||
         !Number.isSafeInteger(artifact.bytes) ||
         artifact.bytes <= 0 ||
-        artifact.bytes > 2 * 1024 ** 3 ||
+        // A single R2 PUT is limited to 5 GiB; a longer video stays in quarantine.
+        artifact.bytes > (options.video ? 4.5 : 2) * 1024 ** 3 ||
         ![`quarantine/${recordingId}.mp4`, `quarantine/${recordingId}.m4a`].includes(artifact.sourceKey)
     ) {
         throw new Error("audio_transfer_config_invalid");
@@ -91,36 +119,19 @@ export async function transferAutomaticAudio(options: {
         const encodedBytes = (await stat(encodedPath)).size;
         if (!Number.isSafeInteger(encodedBytes) || encodedBytes <= 0 || encodedBytes > 2 * 1024 ** 3)
             throw new Error("audio_encoded_size_invalid");
-        const digest = createHash("sha256");
-        for await (const chunk of createReadStream(encodedPath)) digest.update(chunk as Buffer);
-        const sha = digest.digest();
-        const checksum = sha.toString("base64");
-        try {
-            await destination.send(
-                new PutObjectCommand({
-                    Bucket: destinationBucket,
-                    Key: key,
-                    Body: createReadStream(encodedPath),
-                    ContentLength: encodedBytes,
-                    ContentType: "audio/mp4",
-                    ChecksumSHA256: checksum,
-                    IfNoneMatch: "*",
-                }),
-            );
-        } catch (error) {
-            // A retry may see a previously uploaded immutable object. Never
-            // overwrite it; accept only the exact full-object checksum.
-            const head = await destination.send(
-                new HeadObjectCommand({ Bucket: destinationBucket, Key: key, ChecksumMode: "ENABLED" }),
-            );
-            if (head.ContentLength !== encodedBytes || head.ChecksumSHA256 !== checksum) throw error;
-        }
-        const head = await destination.send(
-            new HeadObjectCommand({ Bucket: destinationBucket, Key: key, ChecksumMode: "ENABLED" }),
+        const audio = await putImmutable(destination, destinationBucket, key, encodedPath, encodedBytes, "audio/mp4");
+        // OPS-275: the camera/screen composite is copied byte-for-byte; never re-encoded.
+        if (!options.video) return audio;
+        if (!artifact.sourceKey.endsWith(".mp4")) throw new Error("video_source_invalid");
+        const video = await putImmutable(
+            destination,
+            destinationBucket,
+            mediaTargetKey(recordingId, "video"),
+            path,
+            bytes,
+            "video/mp4",
         );
-        if (head.ContentLength !== encodedBytes || head.ChecksumSHA256 !== checksum)
-            throw new Error("audio_destination_checksum_mismatch");
-        return { sha256: sha.toString("hex"), key, bytes: encodedBytes };
+        return { ...audio, video };
     } finally {
         await rm(directory, { recursive: true, force: true });
     }

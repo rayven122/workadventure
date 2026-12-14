@@ -77,7 +77,12 @@ import type { EventSocket, RoomSocket, VariableSocket } from "../RoomManager";
 import type { Zone, ZonePosition } from "../Model/Zone";
 import type { Admin } from "../Model/Admin";
 import { Space } from "../Model/Space";
-import { resolveScheduledWorkAdventureRoom, WorkAdventureScheduleClient } from "../Model/WorkAdventureSchedule";
+import {
+    resolveScheduledWorkAdventureRoom,
+    workAdventureScheduleKey,
+    WorkAdventureScheduleClient,
+} from "../Model/WorkAdventureSchedule";
+import type { RecordingSchedule } from "../Model/AutomaticAudioJournal";
 import type { SpacesWatcher } from "../Model/SpacesWatcher";
 import { eventProcessor } from "../Model/EventProcessorInit";
 import { gaugeManager } from "./GaugeManager";
@@ -1442,7 +1447,7 @@ export class SocketManager {
             if (joinSpaceMessage.filterType === FilterType.UNRECOGNIZED) {
                 throw new Error("Unrecognized filter type when joining space");
             }
-            const isScheduledRecording = await this.isScheduledRecording(joinSpaceMessage);
+            const schedule = await this.resolveRecordingSchedule(joinSpaceMessage);
             space = new Space(
                 joinSpaceMessage.spaceName,
                 joinSpaceMessage.filterType,
@@ -1456,7 +1461,9 @@ export class SocketManager {
                         ?.getUsers()
                         .some((member) => member.uuid === uuid && member.isLogged && !member.disconnected) ?? false,
                 this.proximityGroups.has(joinSpaceMessage.spaceName),
-                isScheduledRecording,
+                Boolean(schedule),
+                // Re-resolved when each recording starts: a space can outlive or predate a reservation.
+                () => this.resolveRecordingSchedule(joinSpaceMessage),
             );
             this.spaces.set(joinSpaceMessage.spaceName, space);
             clientEventsEmitter.newSpaceSubject.next(space);
@@ -1475,32 +1482,37 @@ export class SocketManager {
         }
     }
 
-    /** A schedule lookup is advisory only: every missing or ambiguous input disables recording. */
-    private async isScheduledRecording(joinSpaceMessage: JoinSpaceMessage): Promise<boolean> {
+    /**
+     * A schedule lookup is advisory only: every missing or ambiguous input yields no
+     * reservation, which records unscheduled (admin-only) or not at all.
+     */
+    private async resolveRecordingSchedule(joinSpaceMessage: JoinSpaceMessage): Promise<RecordingSchedule | undefined> {
         const origin = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_URL;
         const key = process.env.WORKADVENTURE_SCHEDULE_KEY;
         const clientId = process.env.MEETINGS_CF_ACCESS_CLIENT_ID;
         const clientSecret = process.env.MEETINGS_CF_ACCESS_CLIENT_SECRET;
-        if (!origin || !key || !clientId || !clientSecret || !joinSpaceMessage.roomUrl) return false;
+        if (!origin || !key || !clientId || !clientSecret || !joinSpaceMessage.roomUrl) return undefined;
         const room = this.resolvedRooms.get(joinSpaceMessage.roomUrl);
         const wam = room?.getWam();
-        if (!room || !wam) return false;
+        if (!room || !wam) return undefined;
         try {
-            const schedules = await new WorkAdventureScheduleClient(origin, key, fetch, { clientId, clientSecret }).list(
+            const schedules = await new WorkAdventureScheduleClient(origin, key, fetch, {
+                clientId,
+                clientSecret,
+            }).list(room.mapUrl);
+            const resolved = resolveScheduledWorkAdventureRoom(
+                schedules,
+                wam.areas,
+                room.roomUrl,
                 room.mapUrl,
+                joinSpaceMessage.spaceName,
+                Math.floor(Date.now() / 1000),
             );
-            return Boolean(
-                resolveScheduledWorkAdventureRoom(
-                    schedules,
-                    wam.areas,
-                    room.roomUrl,
-                    room.mapUrl,
-                    joinSpaceMessage.spaceName,
-                    Math.floor(Date.now() / 1000),
-                ),
-            );
+            return resolved
+                ? { scheduleId: resolved.scheduleId, scheduleKey: workAdventureScheduleKey(resolved.location) }
+                : undefined;
         } catch {
-            return false;
+            return undefined;
         }
     }
 

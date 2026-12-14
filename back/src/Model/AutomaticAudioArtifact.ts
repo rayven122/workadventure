@@ -3,13 +3,15 @@ import { EgressStatus, type EgressInfo } from "livekit-server-sdk";
 
 export type FinalAudioArtifact = { sourceKey: string; bytes: number; startedAt: number; endedAt: number };
 
-/** Only exact, completed audio Egress may produce a quarantine artifact.
+/** Only exact, completed audio Egress (or, with video, a camera/screen room composite)
+ * may produce a quarantine artifact.
  * This does not certify participant completeness or authorize publication. */
 export function readFinalAudioArtifact(
     info: EgressInfo,
     egressId: string,
     roomName: string,
     recordingId: string,
+    video = false,
 ): FinalAudioArtifact {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(recordingId))
         throw new Error("audio_recording_identity_invalid");
@@ -18,7 +20,7 @@ export function readFinalAudioArtifact(
         info.roomName !== roomName ||
         info.status !== EgressStatus.EGRESS_COMPLETE ||
         info.request.case !== "roomComposite" ||
-        !info.request.value.audioOnly ||
+        info.request.value.audioOnly !== !video ||
         info.fileResults.length !== 1
     ) {
         throw new Error("audio_egress_not_complete");

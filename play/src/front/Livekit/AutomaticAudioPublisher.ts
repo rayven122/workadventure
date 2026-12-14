@@ -1,9 +1,13 @@
 import { Room, Track } from "livekit-client";
 
-/** A separate, publish-only room. It never stops the user's microphone track. */
+/** What a recording room may receive. Camera and screen share are only the user's own, already shown tracks. */
+export type PublishedSource = "microphone" | "camera" | "screen_share";
+const SOURCES: readonly PublishedSource[] = ["microphone", "camera", "screen_share"];
+
+/** A separate, publish-only room. It never stops the user's own tracks. */
 export interface AudioPublisherRoom {
     connect(url: string, token: string): Promise<void>;
-    publish(track: MediaStreamTrack): Promise<void>;
+    publish(track: MediaStreamTrack, source: PublishedSource): Promise<void>;
     unpublish(track: MediaStreamTrack): Promise<void>;
     disconnect(): Promise<void>;
 }
@@ -14,8 +18,15 @@ function createRoom(): AudioPublisherRoom {
         connect: async (url, token) => {
             await room.connect(url, token, { autoSubscribe: false });
         },
-        publish: async (track) => {
-            await room.localParticipant.publishTrack(track, { source: Track.Source.Microphone });
+        publish: async (track, source) => {
+            await room.localParticipant.publishTrack(track, {
+                source:
+                    source === "camera"
+                        ? Track.Source.Camera
+                        : source === "screen_share"
+                          ? Track.Source.ScreenShare
+                          : Track.Source.Microphone,
+            });
         },
         unpublish: async (track) => {
             await room.localParticipant.unpublishTrack(track, false);
@@ -26,15 +37,62 @@ function createRoom(): AudioPublisherRoom {
     };
 }
 
+/**
+ * The server decides what may be recorded (OPS-275): read only the grant of the
+ * short-lived token. Anything unreadable falls back to the microphone alone.
+ */
+export function allowedRecordingSources(token: string): Set<PublishedSource> {
+    try {
+        const part = token.split(".")[1] ?? "";
+        const json = atob(
+            part
+                .replace(/-/g, "+")
+                .replace(/_/g, "/")
+                .padEnd(Math.ceil(part.length / 4) * 4, "="),
+        );
+        const payload: unknown = JSON.parse(json);
+        const sources =
+            payload &&
+            typeof payload === "object" &&
+            "video" in payload &&
+            payload.video &&
+            typeof payload.video === "object"
+                ? "canPublishSources" in payload.video
+                    ? payload.video.canPublishSources
+                    : undefined
+                : undefined;
+        if (!Array.isArray(sources)) return new Set(["microphone"]);
+        return new Set(SOURCES.filter((source) => sources.includes(source)));
+    } catch {
+        return new Set(["microphone"]);
+    }
+}
+
+function live(track: MediaStreamTrack | undefined): MediaStreamTrack | undefined {
+    return track && track.readyState === "live" && track.enabled !== false ? track : undefined;
+}
+
+type Current = {
+    id: string;
+    room: AudioPublisherRoom;
+    allowed: Set<PublishedSource>;
+    tracks: Map<PublishedSource, MediaStreamTrack>;
+};
+
 export class AutomaticAudioPublisher {
     private generation = 0;
-    private current: { id: string; room: AudioPublisherRoom; track?: MediaStreamTrack } | undefined;
+    private current: Current | undefined;
     private requestedId: string | undefined;
     private stream: MediaStream | undefined;
+    private screen: MediaStream | undefined;
     private pending: Promise<void> = Promise.resolve();
     private destroyed = false;
 
-    constructor(private readonly roomFactory: () => AudioPublisherRoom = createRoom) {}
+    constructor(
+        private readonly roomFactory: () => AudioPublisherRoom = createRoom,
+        /** Drives the "recording" indicator while this browser sends to a recording room. */
+        private readonly onActiveChange: (active: boolean) => void = () => undefined,
+    ) {}
 
     start(id: string, url: string, token: string): Promise<void> {
         if (this.destroyed || !id || !url || !token) return Promise.reject(new Error("audio_publisher_invalid"));
@@ -52,14 +110,15 @@ export class AutomaticAudioPublisher {
             await this.clearCurrent();
             if (generation !== this.generation || this.destroyed) return;
             const room = this.roomFactory();
-            this.current = { id, room };
+            this.current = { id, room, allowed: allowedRecordingSources(token), tracks: new Map() };
             try {
                 await room.connect(url, token);
                 if (generation !== this.generation || this.destroyed) {
                     await this.clearCurrent();
                     return;
                 }
-                await this.syncTrack(generation);
+                this.onActiveChange(true);
+                await this.syncTracks(generation);
             } catch (error) {
                 await this.clearCurrent();
                 throw error;
@@ -67,10 +126,18 @@ export class AutomaticAudioPublisher {
         });
     }
 
+    /** The user's own published stream: microphone, and the camera when it is on. */
     updateStream(stream: MediaStream): Promise<void> {
         this.stream = stream;
         const generation = this.generation;
-        return this.enqueue(() => this.syncTrack(generation));
+        return this.enqueue(() => this.syncTracks(generation));
+    }
+
+    /** The user's own screen share, or undefined when it stops. */
+    updateScreen(stream: MediaStream | undefined): Promise<void> {
+        this.screen = stream;
+        const generation = this.generation;
+        return this.enqueue(() => this.syncTracks(generation));
     }
 
     stop(id: string): Promise<void> {
@@ -93,23 +160,44 @@ export class AutomaticAudioPublisher {
         return result;
     }
 
-    private async syncTrack(generation: number): Promise<void> {
+    private wanted(source: PublishedSource): MediaStreamTrack | undefined {
+        // As before OPS-275, a live microphone track is sent even while muted (it carries silence).
+        if (source === "microphone") return this.stream?.getAudioTracks().find((t) => t.readyState === "live");
+        if (source === "camera") return live(this.stream?.getVideoTracks().find((t) => live(t)));
+        return live(this.screen?.getVideoTracks().find((t) => live(t)));
+    }
+
+    /** Sources are synced one after another so a room never sees concurrent publish calls. */
+    private syncTracks(generation: number): Promise<void> {
+        return SOURCES.reduce(
+            (previous, source) => previous.then(() => this.syncSource(generation, source)),
+            Promise.resolve(),
+        );
+    }
+
+    private async syncSource(generation: number, source: PublishedSource): Promise<void> {
         const current = this.current;
         if (!current || generation !== this.generation || this.destroyed) return;
-        const track = this.stream?.getAudioTracks().find((candidate) => candidate.readyState === "live");
-        if (track === current.track) return;
-        if (current.track) {
-            await current.room.unpublish(current.track);
-            current.track = undefined;
+        const track = current.allowed.has(source) ? this.wanted(source) : undefined;
+        const published = current.tracks.get(source);
+        if (track === published) return;
+        if (published) {
+            await current.room.unpublish(published);
+            current.tracks.delete(source);
         }
         if (!track || generation !== this.generation || this.destroyed) return;
-        await current.room.publish(track);
-        current.track = track;
+        await current.room.publish(track, source);
+        current.tracks.set(source, track);
     }
 
     private async clearCurrent(): Promise<void> {
         const current = this.current;
         this.current = undefined;
-        if (current) await current.room.disconnect();
+        if (!current) return;
+        try {
+            await current.room.disconnect();
+        } finally {
+            this.onActiveChange(false);
+        }
     }
 }

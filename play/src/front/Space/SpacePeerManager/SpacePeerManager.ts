@@ -115,7 +115,8 @@ export interface PeerFactoryInterface {
     ): SimplePeerConnectionInterface;
 }
 export class SpacePeerManager {
-    private readonly automaticAudioPublisher = new AutomaticAudioPublisher();
+    private readonly automaticAudioPublisher: AutomaticAudioPublisher;
+    private automaticScreenUnsubscribe: Unsubscriber | undefined;
     private unsubscribes: Unsubscriber[] = [];
 
     private _communicationState: ICommunicationState;
@@ -163,6 +164,18 @@ export class SpacePeerManager {
         private _recordingStore = recordingStore,
     ) {
         this._communicationState = new DefaultCommunicationState();
+        // OPS-275: while this browser sends to a recording room, show the existing recording
+        // indicator under a key the manual-recording metadata never writes.
+        const automaticRecordingKey = `automatic:${this.space.getName()}`;
+        this.automaticAudioPublisher = new AutomaticAudioPublisher(undefined, (active) => {
+            this._recordingStore.setRecordingState(
+                automaticRecordingKey,
+                active ? "recording" : "idle",
+                false,
+                null,
+                null,
+            );
+        });
 
         this.rxJsUnsubscribers.push(
             this.space
@@ -186,6 +199,12 @@ export class SpacePeerManager {
             _screenSharingLocalStreamStore,
             this.space.shouldPublishScreenShareStore,
         );
+        // Only the screen share the user is already showing to this space may be recorded.
+        this.automaticScreenUnsubscribe = this._effectiveScreenSharingLocalStreamStore.subscribe((state) => {
+            this.automaticAudioPublisher
+                .updateScreen(state?.type === "success" ? state.stream : undefined)
+                .catch(() => console.error("automatic_audio_publisher_update_failed"));
+        });
 
         this.rxJsUnsubscribers.push(
             this.space.observePrivateEvent(CommunicationMessageType.SWITCH_MESSAGE).subscribe((message) => {
@@ -537,6 +556,8 @@ export class SpacePeerManager {
     }
 
     destroy(): void {
+        this.automaticScreenUnsubscribe?.();
+        this.automaticScreenUnsubscribe = undefined;
         this.automaticAudioPublisher.destroy().catch(() => console.error("automatic_audio_publisher_stop_failed"));
         if (this._toFinalizeState) {
             this._toFinalizeState.destroy();

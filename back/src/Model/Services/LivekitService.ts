@@ -73,6 +73,11 @@ export class LivekitWebhookError extends Error {
     }
 }
 
+/** OPS-275: camera and screen share are recorded only when this is explicitly enabled. */
+export function automaticVideoEnabled(): boolean {
+    return process.env.RAYVEN_AUTO_AUDIO_ONLY === "true" && process.env.RAYVEN_AUTO_MEDIA_VIDEO === "true";
+}
+
 export function getLivekitRoomName(roomName: string): string {
     return roomName.length > 250
         ? crypto.createHash("sha256").update(roomName).digest("hex").substring(0, 250)
@@ -148,8 +153,12 @@ export class LiveKitService {
             canPublish: true,
             canSubscribe: !recordingOnly,
             roomJoin: true,
+            // OPS-275: with automatic video, a participant may also publish the camera and
+            // screen share it already shows; the browser only sends tracks the user turned on.
             canPublishSources: recordingOnly
-                ? [TrackSource.MICROPHONE]
+                ? automaticVideoEnabled()
+                    ? [TrackSource.MICROPHONE, TrackSource.CAMERA, TrackSource.SCREEN_SHARE]
+                    : [TrackSource.MICROPHONE]
                 : [
                       TrackSource.CAMERA,
                       TrackSource.MICROPHONE,
@@ -214,6 +223,7 @@ export class LiveKitService {
         recordingSessionId: string,
         layout = "grid",
         audioOnly = false,
+        automaticVideo = false,
     ): Promise<RecordingStartInfo> {
         try {
             const livekitRoomName = getLivekitRoomName(roomName);
@@ -223,15 +233,19 @@ export class LiveKitService {
             }
 
             if (audioOnly && process.env.RAYVEN_AUTO_AUDIO_ONLY !== "true") throw new Error("audio_only_not_enabled");
+            if (automaticVideo && (audioOnly || !automaticVideoEnabled()))
+                throw new Error("automatic_video_not_enabled");
+            // Automatic recordings (audio only, or OPS-275 video) always use quarantine storage.
+            const automatic = audioOnly || automaticVideo;
             // Automatic audio is quarantined in a dedicated bucket, inaccessible
             // through the existing user's manual-recording list and CDN.
-            const endpoint = audioOnly ? process.env.RAYVEN_AUTO_AUDIO_S3_ENDPOINT : LIVEKIT_RECORDING_S3_ENDPOINT;
-            const accessKey = audioOnly ? process.env.RAYVEN_AUTO_AUDIO_S3_ACCESS_KEY : LIVEKIT_RECORDING_S3_ACCESS_KEY;
-            const secret = audioOnly ? process.env.RAYVEN_AUTO_AUDIO_S3_SECRET_KEY : LIVEKIT_RECORDING_S3_SECRET_KEY;
-            const region = audioOnly ? process.env.RAYVEN_AUTO_AUDIO_S3_REGION : LIVEKIT_RECORDING_S3_REGION;
-            const bucket = audioOnly ? process.env.RAYVEN_AUTO_AUDIO_S3_BUCKET : LIVEKIT_RECORDING_S3_BUCKET;
+            const endpoint = automatic ? process.env.RAYVEN_AUTO_AUDIO_S3_ENDPOINT : LIVEKIT_RECORDING_S3_ENDPOINT;
+            const accessKey = automatic ? process.env.RAYVEN_AUTO_AUDIO_S3_ACCESS_KEY : LIVEKIT_RECORDING_S3_ACCESS_KEY;
+            const secret = automatic ? process.env.RAYVEN_AUTO_AUDIO_S3_SECRET_KEY : LIVEKIT_RECORDING_S3_SECRET_KEY;
+            const region = automatic ? process.env.RAYVEN_AUTO_AUDIO_S3_REGION : LIVEKIT_RECORDING_S3_REGION;
+            const bucket = automatic ? process.env.RAYVEN_AUTO_AUDIO_S3_BUCKET : LIVEKIT_RECORDING_S3_BUCKET;
             if (
-                audioOnly &&
+                automatic &&
                 (!endpoint || !accessKey || !secret || !region || !bucket || bucket === LIVEKIT_RECORDING_S3_BUCKET)
             ) {
                 throw new Error("Automatic audio quarantine storage is not configured");
@@ -239,7 +253,7 @@ export class LiveKitService {
 
             const timestamp = new Date().toISOString().slice(0, 19);
 
-            const videoFilepath = audioOnly
+            const videoFilepath = automatic
                 ? `quarantine/${recordingSessionId}`
                 : `${folderName}/recording-${timestamp}`;
             const thumbnailFilepath = `${folderName}/thumbnail-${timestamp}`;
@@ -273,8 +287,8 @@ export class LiveKitService {
                 },
             });
 
-            // 自動収録では映像やサムネイルを保存しない。手動録画の既存動作は維持する。
-            const outputs: EncodedOutputs = audioOnly
+            // 自動収録ではサムネイルを保存しない (映像は OPS-275 の隔離された mp4 だけ)。手動録画の既存動作は維持する。
+            const outputs: EncodedOutputs = automatic
                 ? { file: videoOutput }
                 : { file: videoOutput, images: thumbnailOutput };
 
@@ -306,10 +320,15 @@ export class LiveKitService {
     }
 
     /** Read exact terminal Egress metadata, never treating a stop request as a finished file. */
-    async getFinalAudioArtifact(egressId: string, roomName: string, recordingId: string): Promise<FinalAudioArtifact> {
+    async getFinalAudioArtifact(
+        egressId: string,
+        roomName: string,
+        recordingId: string,
+        video = false,
+    ): Promise<FinalAudioArtifact> {
         const entries = await this.egressClient.listEgress({ egressId });
         if (entries.length !== 1 || !entries[0]) throw new Error("audio_egress_not_complete");
-        return readFinalAudioArtifact(entries[0], egressId, getLivekitRoomName(roomName), recordingId);
+        return readFinalAudioArtifact(entries[0], egressId, getLivekitRoomName(roomName), recordingId, video);
     }
 
     async stopRecording(egressId?: string): Promise<void> {
