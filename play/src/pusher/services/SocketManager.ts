@@ -1467,9 +1467,14 @@ export class SocketManager implements ZoneEventListener {
             throw new Error("Participant not in space");
         }
         const answer = await space.query.send(
-            { $case: "approveSpaceRecordingConsentQuery", approveSpaceRecordingConsentQuery: {
-                spaceName, spaceUserId: socketData.spaceUserId, userUuid: socketData.userUuid,
-            } },
+            {
+                $case: "approveSpaceRecordingConsentQuery",
+                approveSpaceRecordingConsentQuery: {
+                    spaceName,
+                    spaceUserId: socketData.spaceUserId,
+                    userUuid: socketData.userUuid,
+                },
+            },
             { signal: options.signal, timeout: SocketManager.RECORDING_QUERY_TIMEOUT_MS },
         );
         if (answer.$case !== "approveSpaceRecordingConsentAnswer") throw new Error("Unexpected answer");

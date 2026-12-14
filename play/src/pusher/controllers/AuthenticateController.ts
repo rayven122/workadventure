@@ -322,7 +322,9 @@ export class AuthenticateController extends BaseHttpController {
                 userInfo?.tags,
                 email ? matrixProvider.getBareMatrixIdFromEmail(email) : undefined,
                 userInfo.sub,
-                userInfo.email_verified === true && userInfo.sub.startsWith("user:") && userInfo.email ? userInfo.email : undefined,
+                userInfo.email_verified === true && userInfo.sub.startsWith("user:") && userInfo.email
+                    ? userInfo.email
+                    : undefined,
             );
 
             const matrixPublicUri = userInfo.matrix_url ?? MATRIX_PUBLIC_URI;

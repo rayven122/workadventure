@@ -263,6 +263,25 @@ describe("CommunicationManager", () => {
             await manager.handleUserDeleted(second);
             await vi.waitFor(() => expect(driver.stop).toHaveBeenCalledWith({ quarantine: true }));
         });
+        it("observes authenticated join and leave snapshots for quarantined recordings", async () => {
+            const observeMembers = vi.fn();
+            const manager = new CommunicationManager(createSpace(), {
+                userRegistry: new UserRegistry(),
+                lifecycleManager: createLifecycleManager(createState(CommunicationType.WEBRTC)),
+                policy: createPolicy(false),
+                automaticAudio: {
+                    lifecycle: new AutomaticAudioLifecycle({ start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined) }),
+                    authenticatedSubject: (id) => id === "user_1" ? "user:a" : undefined,
+                    authenticatedEmail: () => "a@example.test",
+                    observeMembers,
+                },
+            });
+            const user = createSpaceUser("user_1");
+            await manager.handleUserAdded(user);
+            await manager.handleUserDeleted(user);
+            expect(observeMembers).toHaveBeenNthCalledWith(1, [{ spaceUserId: "user_1", subject: "user:a", email: "a@example.test" }]);
+            expect(observeMembers).toHaveBeenNthCalledWith(2, []);
+        });
         it("should add user to registry when user is added", async () => {
             const space = createSpace();
             const userRegistry = new UserRegistry();

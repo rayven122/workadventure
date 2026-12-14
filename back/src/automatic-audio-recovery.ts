@@ -2,8 +2,8 @@ import { EgressClient, RoomServiceClient } from "livekit-server-sdk";
 import { AutomaticAudioRecovery } from "./Model/AutomaticAudioRecovery";
 
 /** Explicit one-shot recovery worker. It is never started by the web server. */
-async function main(): Promise<void> {
-    if (process.env.RAYVEN_AUTO_AUDIO_RECOVERY_ENABLED !== "true") return;
+async function main(): Promise<number> {
+    if (process.env.RAYVEN_AUTO_AUDIO_RECOVERY_ENABLED !== "true") return 0;
     const host = process.env.LIVEKIT_HOST;
     const livekitKey = process.env.LIVEKIT_API_KEY;
     const livekitSecret = process.env.LIVEKIT_API_SECRET;
@@ -11,21 +11,49 @@ async function main(): Promise<void> {
     const recoveryKey = process.env.RAYVEN_AUTO_AUDIO_RECOVERY_KEY;
     const clientId = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_CF_CLIENT_ID;
     const clientSecret = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_CF_CLIENT_SECRET;
-    if (!host || !livekitKey || !livekitSecret || !origin || !recoveryKey || !clientId || !clientSecret ||
-        recoveryKey === process.env.RAYVEN_AUTO_AUDIO_JOURNAL_KEY) throw new Error("audio_recovery_config_invalid");
+    if (
+        !host ||
+        !livekitKey ||
+        !livekitSecret ||
+        !origin ||
+        !recoveryKey ||
+        !clientId ||
+        !clientSecret ||
+        recoveryKey === process.env.RAYVEN_AUTO_AUDIO_JOURNAL_KEY
+    )
+        throw new Error("audio_recovery_config_invalid");
     const livekit = new URL(host);
-    if (!["https:", "http:"].includes(livekit.protocol) || livekit.username || livekit.password || livekit.search || livekit.hash) {
+    if (
+        !["https:", "http:"].includes(livekit.protocol) ||
+        livekit.username ||
+        livekit.password ||
+        livekit.search ||
+        livekit.hash
+    ) {
         throw new Error("audio_recovery_config_invalid");
     }
-    const runner = new AutomaticAudioRecovery(origin, recoveryKey, new EgressClient(host, livekitKey, livekitSecret),
-        new RoomServiceClient(host, livekitKey, livekitSecret), fetch, undefined, undefined, { clientId, clientSecret });
+    const runner = new AutomaticAudioRecovery(
+        origin,
+        recoveryKey,
+        new EgressClient(host, livekitKey, livekitSecret),
+        new RoomServiceClient(host, livekitKey, livekitSecret),
+        fetch,
+        undefined,
+        undefined,
+        { clientId, clientSecret },
+    );
     const result = await runner.run();
     // Counts only; do not log room, account, recording IDs, or JWTs.
     console.log(JSON.stringify({ event: "automatic_audio_recovery", ...result }));
-    if (result.unresolved > 0) process.exitCode = 1;
+    return result.unresolved > 0 ? 1 : 0;
 }
 
-void main().catch(() => {
-    console.error("automatic_audio_recovery_failed");
-    process.exitCode = 1;
-});
+main().then(
+    (code) => {
+        process.exitCode = code;
+    },
+    () => {
+        console.error("automatic_audio_recovery_failed");
+        process.exitCode = 1;
+    },
+);

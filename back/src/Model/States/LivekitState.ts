@@ -60,11 +60,17 @@ export class LivekitState
         }
     }
 
-    async handleStartRecording(user: SpaceUser, recordingSessionId: string, audioOnly?: boolean): Promise<RecordingStartInfo> {
-        return await this._currentStrategy.startRecording(user, recordingSessionId, ...(audioOnly ? ([true] as const) : ([] as const))).catch((error) => {
-            console.error("Error starting recording:", error);
-            throw new Error("Failed to start recording");
-        });
+    async handleStartRecording(
+        user: SpaceUser,
+        recordingSessionId: string,
+        audioOnly?: boolean,
+    ): Promise<RecordingStartInfo> {
+        return await this._currentStrategy
+            .startRecording(user, recordingSessionId, ...(audioOnly ? ([true] as const) : ([] as const)))
+            .catch((error) => {
+                console.error("Error starting recording:", error);
+                throw new Error("Failed to start recording");
+            });
     }
 
     async handleStopRecording(egressId?: string): Promise<void> {

@@ -16,7 +16,6 @@ import {
 } from "livekit-server-sdk";
 import type { CreateOptions, EgressInfo, EncodedOutputs, WebhookEvent } from "livekit-server-sdk";
 import * as Sentry from "@sentry/node";
-import { confirmEgressStopped } from "./ConfirmEgressStopped";
 import type { RecordingRoomAccess } from "../RecordingRoomAccess";
 import { readFinalAudioArtifact, type FinalAudioArtifact } from "../AutomaticAudioArtifact";
 import {
@@ -26,6 +25,7 @@ import {
     LIVEKIT_RECORDING_S3_SECRET_KEY,
     LIVEKIT_RECORDING_S3_REGION,
 } from "../../Enum/EnvironmentVariable";
+import { confirmEgressStopped } from "./ConfirmEgressStopped";
 
 const defaultRoomServiceClient = (livekitHost: string, livekitApiKey: string, livekitApiSecret: string) =>
     new RoomServiceClient(livekitHost, livekitApiKey, livekitApiSecret);
@@ -127,14 +127,14 @@ export class LiveKitService {
         await this.roomServiceClient.createRoom(createOptions);
     }
 
-    async generateToken(roomName: string, user: SpaceUser): Promise<string> {
+    async generateToken(roomName: string, user: SpaceUser, recordingOnly = false): Promise<string> {
         const livekitRoomName = getLivekitRoomName(roomName);
 
         const token = new AccessToken(this.livekitApiKey, this.livekitApiSecret, {
             identity: this.getParticipantIdentity(user.spaceUserId),
             name: user.name,
             // Limits the replay window; this alone does not revoke an issued token.
-            ...(process.env.RAYVEN_RECORDING_CONSENT_REQUIRED === "true" ? { ttl: "30s" } : {}),
+            ...(recordingOnly || process.env.RAYVEN_RECORDING_CONSENT_REQUIRED === "true" ? { ttl: "30s" } : {}),
             metadata: JSON.stringify({
                 userId: user.spaceUserId,
                 uuid: user.uuid,
@@ -146,21 +146,23 @@ export class LiveKitService {
             // Note: everyone can publish in Livekit, moderation is handled at application level. If a user should
             // not have published, its VideoBox will never be visible by anyone anyway.
             canPublish: true,
-            canSubscribe: true,
+            canSubscribe: !recordingOnly,
             roomJoin: true,
-            canPublishSources: [
-                TrackSource.CAMERA,
-                TrackSource.MICROPHONE,
-                TrackSource.SCREEN_SHARE,
-                TrackSource.SCREEN_SHARE_AUDIO,
-            ],
+            canPublishSources: recordingOnly
+                ? [TrackSource.MICROPHONE]
+                : [
+                      TrackSource.CAMERA,
+                      TrackSource.MICROPHONE,
+                      TrackSource.SCREEN_SHARE,
+                      TrackSource.SCREEN_SHARE_AUDIO,
+                  ],
         });
         return token.toJwt();
     }
 
     /** Token issuance only; callers must independently verify current identities. */
     async generateRecordingRoomToken(access: RecordingRoomAccess, authenticatedUser: SpaceUser): Promise<string> {
-        return access.issueToken(authenticatedUser, (roomName, user) => this.generateToken(roomName, user));
+        return access.issueToken(authenticatedUser, (roomName, user) => this.generateToken(roomName, user, true));
     }
 
     /** Point-in-time verification only; this is not complete membership history. */
@@ -228,13 +230,18 @@ export class LiveKitService {
             const secret = audioOnly ? process.env.RAYVEN_AUTO_AUDIO_S3_SECRET_KEY : LIVEKIT_RECORDING_S3_SECRET_KEY;
             const region = audioOnly ? process.env.RAYVEN_AUTO_AUDIO_S3_REGION : LIVEKIT_RECORDING_S3_REGION;
             const bucket = audioOnly ? process.env.RAYVEN_AUTO_AUDIO_S3_BUCKET : LIVEKIT_RECORDING_S3_BUCKET;
-            if (audioOnly && (!endpoint || !accessKey || !secret || !region || !bucket || bucket === LIVEKIT_RECORDING_S3_BUCKET)) {
+            if (
+                audioOnly &&
+                (!endpoint || !accessKey || !secret || !region || !bucket || bucket === LIVEKIT_RECORDING_S3_BUCKET)
+            ) {
                 throw new Error("Automatic audio quarantine storage is not configured");
             }
 
             const timestamp = new Date().toISOString().slice(0, 19);
 
-            const videoFilepath = audioOnly ? `quarantine/${recordingSessionId}` : `${folderName}/recording-${timestamp}`;
+            const videoFilepath = audioOnly
+                ? `quarantine/${recordingSessionId}`
+                : `${folderName}/recording-${timestamp}`;
             const thumbnailFilepath = `${folderName}/thumbnail-${timestamp}`;
 
             const s3Config = new S3Upload({

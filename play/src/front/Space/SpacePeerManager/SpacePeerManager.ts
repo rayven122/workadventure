@@ -23,6 +23,7 @@ import LL, { locale } from "../../../i18n/i18n-svelte";
 import { gameManager } from "../../Phaser/Game/GameManager";
 import type { Streamable } from "../Streamable";
 import { deriveSwitchStore } from "../../Stores/InterruptorStore";
+import { AutomaticAudioPublisher } from "../../Livekit/AutomaticAudioPublisher";
 import { DefaultCommunicationState } from "./DefaultCommunicationState";
 import { CommunicationMessageType } from "./CommunicationMessageType";
 import { WebRTCState } from "./WebRTCState";
@@ -114,6 +115,7 @@ export interface PeerFactoryInterface {
     ): SimplePeerConnectionInterface;
 }
 export class SpacePeerManager {
+    private readonly automaticAudioPublisher = new AutomaticAudioPublisher();
     private unsubscribes: Unsubscriber[] = [];
 
     private _communicationState: ICommunicationState;
@@ -161,6 +163,24 @@ export class SpacePeerManager {
         private _recordingStore = recordingStore,
     ) {
         this._communicationState = new DefaultCommunicationState();
+
+        this.rxJsUnsubscribers.push(
+            this.space
+                .observePrivateEvent(CommunicationMessageType.AUTOMATIC_AUDIO_INVITATION_MESSAGE)
+                .subscribe((message) => {
+                    const { recordingId, serverUrl, token } = message.automaticAudioInvitationMessage;
+                    this.automaticAudioPublisher
+                        .start(recordingId, serverUrl, token)
+                        .catch(() => console.error("automatic_audio_publisher_start_failed"));
+                }),
+            this.space
+                .observePrivateEvent(CommunicationMessageType.AUTOMATIC_AUDIO_DISCONNECT_MESSAGE)
+                .subscribe((message) => {
+                    this.automaticAudioPublisher
+                        .stop(message.automaticAudioDisconnectMessage.recordingId)
+                        .catch(() => console.error("automatic_audio_publisher_stop_failed"));
+                }),
+        );
 
         this._effectiveScreenSharingLocalStreamStore = deriveSwitchStore(
             _screenSharingLocalStreamStore,
@@ -517,6 +537,7 @@ export class SpacePeerManager {
     }
 
     destroy(): void {
+        this.automaticAudioPublisher.destroy().catch(() => console.error("automatic_audio_publisher_stop_failed"));
         if (this._toFinalizeState) {
             this._toFinalizeState.destroy();
         }
@@ -600,6 +621,9 @@ export class SpacePeerManager {
 
     dispatchStream(mediaStream: MediaStream): void {
         this.currentMediaStream = mediaStream;
+        this.automaticAudioPublisher
+            .updateStream(mediaStream)
+            .catch(() => console.error("automatic_audio_publisher_update_failed"));
         this._communicationState.dispatchStream(mediaStream);
     }
 

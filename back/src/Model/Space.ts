@@ -19,6 +19,7 @@ import {
 } from "@workadventure/messages";
 import Debug from "debug";
 import { asError } from "catch-unknown";
+import { LIVEKIT_API_KEY, LIVEKIT_API_SECRET, LIVEKIT_HOST, PLAY_URL } from "../Enum/EnvironmentVariable";
 import { clientEventsEmitter } from "../Services/ClientEventsEmitter";
 import type { CustomJsonReplacerInterface } from "./CustomJsonReplacerInterface";
 import type { SpacesWatcher } from "./SpacesWatcher";
@@ -33,9 +34,9 @@ import { automaticAudioFrontendUrl } from "./AutomaticAudioFrontendUrl";
 import { createAutomaticAudioTransfer } from "./AutomaticAudioStorage";
 import { AutomaticAudioLifecycle } from "./AutomaticAudioLifecycle";
 import { AutomaticAudioJournal } from "./AutomaticAudioJournal";
+import { RecordingMembershipHistory } from "./RecordingMembershipHistory";
 import { JournaledAudioDriver } from "./JournaledAudioDriver";
 import { LiveKitService } from "./Services/LivekitService";
-import { LIVEKIT_API_KEY, LIVEKIT_API_SECRET, LIVEKIT_HOST, PLAY_URL } from "../Enum/EnvironmentVariable";
 
 const debug = Debug("space");
 
@@ -52,6 +53,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     private readonly authenticatedEmails = new Map<string, string>();
     // This is only a local race detector, not a durable membership proof.
     private audioMembershipRevision = 0;
+    private audioWatcherRevision = 0;
     // Number of users publishing at least one stream (camera, screen or microphone)
     private _nbPublishers = 0;
     // Number of users (number of users in this space)
@@ -80,41 +82,162 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         const journalClientSecret = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_CF_CLIENT_SECRET;
         const frontendUrl = automaticAudioFrontendUrl(process.env.RAYVEN_AUTO_AUDIO_LIVEKIT_FRONTEND_URL);
         const transfer = createAutomaticAudioTransfer(process.env);
-        const enabled = process.env.RAYVEN_AUTO_AUDIO_ENABLED === "true" &&
-            process.env.RAYVEN_AUTO_AUDIO_ONLY === "true" && process.env.RAYVEN_AUTO_AUDIO_DEDICATED_ROOM === "true" && isVerifiedBubble &&
+        const enabled =
+            process.env.RAYVEN_AUTO_AUDIO_ENABLED === "true" &&
+            process.env.RAYVEN_AUTO_AUDIO_ONLY === "true" &&
+            process.env.RAYVEN_AUTO_AUDIO_DEDICATED_ROOM === "true" &&
+            isVerifiedBubble &&
             Boolean(journalUrl && journalKey && journalClientId && journalClientSecret) &&
             Boolean(LIVEKIT_HOST && LIVEKIT_API_KEY && LIVEKIT_API_SECRET && PLAY_URL && frontendUrl && transfer);
-        this.communicationManager = new CommunicationManager(this, enabled ? {
-            automaticAudioFactory: () => {
-                const host = LIVEKIT_HOST ?? "";
-                const livekit = new LiveKitService(host, LIVEKIT_API_KEY ?? "", LIVEKIT_API_SECRET ?? "", frontendUrl ?? "", PLAY_URL);
-                const authenticatedSubject = (spaceUserId: string) => {
-                    const user = this.getUser(spaceUserId);
-                    if (!user || !this.isVerifiedBubbleMember(user.uuid)) return undefined;
-                    return this.getAuthenticatedSubject(spaceUserId);
-                };
-                const driver = new DedicatedAudioRoomDriver(
-                    this,
-                    livekit,
-                    (id, subject) => authenticatedSubject(id) === subject ? this.getUser(id) : undefined,
-                    undefined,
-                    transfer,
-                );
-                return {
-                    authenticatedSubject,
-                    authenticatedEmail: (id: string) => this.getUser(id) ? this.authenticatedEmails.get(id) : undefined,
-                    lifecycle: new AutomaticAudioLifecycle(new JournaledAudioDriver(
-                        driver,
-                        () => new AutomaticAudioJournal(journalUrl ?? "", journalKey ?? "", this.name, fetch, undefined, {
-                            clientId: journalClientId ?? "", clientSecret: journalClientSecret ?? "",
-                        }),
-                        () => driver.getEgressId(),
-                        () => this.audioMembershipRevision,
-                        () => driver.getTransferred(),
-                    )),
-                };
-            },
-        } : {});
+        this.communicationManager = new CommunicationManager(
+            this,
+            enabled
+                ? {
+                      automaticAudioFactory: () => {
+                          const host = LIVEKIT_HOST ?? "";
+                          const livekit = new LiveKitService(
+                              host,
+                              LIVEKIT_API_KEY ?? "",
+                              LIVEKIT_API_SECRET ?? "",
+                              frontendUrl ?? "",
+                              PLAY_URL,
+                          );
+                          const authenticatedSubject = (spaceUserId: string) => {
+                              const user = this.getUser(spaceUserId);
+                              if (!user || !this.isVerifiedBubbleMember(user.uuid)) return undefined;
+                              return this.getAuthenticatedSubject(spaceUserId);
+                          };
+                          const driver = new DedicatedAudioRoomDriver(
+                              this,
+                              livekit,
+                              (id, subject) => (authenticatedSubject(id) === subject ? this.getUser(id) : undefined),
+                              undefined,
+                              transfer,
+                          );
+                          let shadowHistory: RecordingMembershipHistory | undefined;
+                          let journaledDriver: JournaledAudioDriver | undefined;
+                          let shadowStart:
+                              | {
+                                    revision: number;
+                                    watcherRevision: number;
+                                    watchers: SpacesWatcher[];
+                                    cursors: { generation: string; next: number }[];
+                                }
+                              | undefined;
+                          const captureShadowBoundary = async () => {
+                              const revision = this.audioMembershipRevision;
+                              const watcherRevision = this.audioWatcherRevision;
+                              const watchers = [...this.users.keys()];
+                              if (watchers.length === 0) throw new Error("membership_shadow_sources_missing");
+                              const cursors = await Promise.all(
+                                  watchers.map((watcher) => watcher.requestShadowBarrier(this.name)),
+                              );
+                              if (
+                                  revision !== this.audioMembershipRevision ||
+                                  watcherRevision !== this.audioWatcherRevision ||
+                                  watchers.length !== this.users.size ||
+                                  watchers.some((watcher) => !this.users.has(watcher))
+                              )
+                                  throw new Error("membership_shadow_topology_changed");
+                              return { revision, watcherRevision, watchers, cursors };
+                          };
+                          return {
+                              authenticatedSubject,
+                              observeMembers:
+                                  process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true"
+                                      ? (members) => {
+                                            const observedAt = Math.floor(Date.now() / 1000);
+                                            try {
+                                                shadowHistory?.observe(observedAt, members);
+                                            } catch (error) {
+                                                journaledDriver?.invalidateEvidence();
+                                                throw error;
+                                            } finally {
+                                                journaledDriver?.observeMembers(members, observedAt);
+                                            }
+                                        }
+                                      : undefined,
+                              authenticatedEmail: (id: string) =>
+                                  this.getUser(id) ? this.authenticatedEmails.get(id) : undefined,
+                              lifecycle: new AutomaticAudioLifecycle(
+                                  (journaledDriver = new JournaledAudioDriver(
+                                      driver,
+                                      () =>
+                                          new AutomaticAudioJournal(
+                                              journalUrl ?? "",
+                                              journalKey ?? "",
+                                              this.name,
+                                              fetch,
+                                              undefined,
+                                              {
+                                                  clientId: journalClientId ?? "",
+                                                  clientSecret: journalClientSecret ?? "",
+                                              },
+                                          ),
+                                      () => driver.getEgressId(),
+                                      () => this.audioMembershipRevision,
+                                      () => driver.getTransferred(),
+                                      process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true"
+                                          ? async () => {
+                                                const end = await captureShadowBoundary();
+                                                if (
+                                                    !shadowStart ||
+                                                    !shadowHistory ||
+                                                    end.watcherRevision !== shadowStart.watcherRevision ||
+                                                    end.watchers.length !== shadowStart.watchers.length ||
+                                                    end.watchers.some(
+                                                        (watcher, index) =>
+                                                            watcher !== shadowStart?.watchers[index] ||
+                                                            end.cursors[index]?.generation !==
+                                                                shadowStart.cursors[index]?.generation ||
+                                                            (end.cursors[index]?.next ?? -1) <
+                                                                (shadowStart.cursors[index]?.next ?? -1) + 1,
+                                                    )
+                                                ) {
+                                                    throw new Error("membership_shadow_interval_unproven");
+                                                }
+                                                const artifact = driver.getFinalArtifact();
+                                                if (!artifact) throw new Error("membership_shadow_artifact_missing");
+                                                const intervals = shadowHistory.finish(
+                                                    artifact.startedAt,
+                                                    artifact.endedAt,
+                                                );
+                                                return {
+                                                    startedAt: artifact.startedAt,
+                                                    endedAt: artifact.endedAt,
+                                                    participants: intervals.map(({ subject, joinedAt, leftAt }) => ({
+                                                        subject,
+                                                        joinedAt,
+                                                        leftAt,
+                                                        authenticated: true as const,
+                                                    })),
+                                                };
+                                            }
+                                          : undefined,
+                                      process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true"
+                                          ? async (participants) => {
+                                                shadowStart = undefined;
+                                                shadowHistory = undefined;
+                                                shadowStart = await captureShadowBoundary();
+                                                shadowHistory = new RecordingMembershipHistory(
+                                                    Math.floor(Date.now() / 1000),
+                                                    participants,
+                                                );
+                                            }
+                                          : undefined,
+                                      process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" &&
+                                          process.env.RAYVEN_AUTO_AUDIO_HISTORY_DURING_STOP === "true",
+                                      process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" &&
+                                          process.env.RAYVEN_AUTO_AUDIO_HISTORY_DURING_STOP === "true" &&
+                                          process.env.RAYVEN_AUTO_AUDIO_RECEIPT_ENABLED === "true",
+                                      process.env.RAYVEN_AUTO_AUDIO_RELEASE_ENABLED === "true",
+                                  )),
+                              ),
+                          };
+                      },
+                  }
+                : {},
+        );
         debug(`${name} => created`);
     }
 
@@ -368,6 +491,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public addWatcher(watcher: SpacesWatcher) {
+        this.audioMembershipRevision++;
+        this.audioWatcherRevision++;
         this.users.set(watcher, new Map<string, SpaceUser>());
         this.usersToNotify.set(watcher, new Map<string, SpaceUser>());
         debug(`Space ${this.name} => watcher added ${watcher.id}`);
@@ -398,6 +523,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
 
     public removeWatcher(watcher: SpacesWatcher) {
         this.audioMembershipRevision++;
+        this.audioWatcherRevision++;
         const spaceUsers = this.users.get(watcher);
         const spaceUsersToNotify = this.usersToNotify.get(watcher);
 
@@ -690,7 +816,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                     // A missing subject is not a person and cannot be recorded.
                     if (user.isLogged && subject?.startsWith("user:") && subject.length > 5) {
                         this.authenticatedSubjects.set(user.spaceUserId, subject);
-                        if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) this.authenticatedEmails.set(user.spaceUserId, email.toLowerCase());
+                        if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+                            this.authenticatedEmails.set(user.spaceUserId, email.toLowerCase());
                         else this.authenticatedEmails.delete(user.spaceUserId);
                     } else {
                         this.forgetAuthenticatedIdentity(user.spaceUserId);
@@ -729,7 +856,9 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                     const user = this.getUser(spaceUserId);
                     if (!user || !userUuid || user.uuid !== userUuid) throw new Error("Participant not in space");
                     this.communicationManager.approveRecordingFor(user);
-                    return { answer: { $case: "approveSpaceRecordingConsentAnswer", approveSpaceRecordingConsentAnswer: {} } };
+                    return {
+                        answer: { $case: "approveSpaceRecordingConsentAnswer", approveSpaceRecordingConsentAnswer: {} },
+                    };
                 }
                 case "startSpaceRecordingQuery": {
                     const { spaceUserId } = spaceQueryMessage.query.startSpaceRecordingQuery;

@@ -3,8 +3,13 @@ import { SignJWT } from "jose";
 import type { AudioParticipant } from "./AutomaticAudioLifecycle";
 import { audioTargetKey } from "./AutomaticAudioArtifact";
 
-type JournalKind = "intent" | "room" | "started" | "heartbeat" | "dirty" | "closed";
+type JournalKind = "intent" | "members" | "room" | "started" | "heartbeat" | "dirty" | "closed";
 type JournalState = "new" | "recording" | "dirty" | "closed" | "failed";
+export type QuarantinedAudioProof = {
+    startedAt: number;
+    endedAt: number;
+    participants: { subject: string; joinedAt: number; leftAt: number; authenticated: true }[];
+};
 
 /**
  * Durable remote audit for a single quarantined recording. An acknowledgement
@@ -17,7 +22,9 @@ export class AutomaticAudioJournal {
     private readonly spaceId: string;
     private readonly endpoint: URL;
     private state: JournalState = "new";
+    private tainted = false;
     private sequence = 0;
+    private membersCount = 0;
     private roomHash: string | undefined;
     private egressId: string | undefined;
     private pending: Promise<void> = Promise.resolve();
@@ -31,7 +38,14 @@ export class AutomaticAudioJournal {
         private readonly access?: { clientId: string; clientSecret: string },
     ) {
         const origin = new URL(serviceOrigin);
-        if (origin.protocol !== "https:" || origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash) {
+        if (
+            origin.protocol !== "https:" ||
+            origin.username ||
+            origin.password ||
+            origin.pathname !== "/" ||
+            origin.search ||
+            origin.hash
+        ) {
             throw new Error("audio_journal_origin_invalid");
         }
         if (Buffer.byteLength(signingKey, "utf8") < 32 || !spaceName) throw new Error("audio_journal_config_invalid");
@@ -44,13 +58,49 @@ export class AutomaticAudioJournal {
             if (this.state !== "new") throw new Error("audio_journal_state_invalid");
             const subjects = participants.map((participant) => participant.subject);
             const emails = participants.map((participant) => participant.email?.toLowerCase() ?? "");
-            if (subjects.length < 1 || subjects.length > 50 || new Set(subjects).size !== subjects.length ||
+            if (
+                subjects.length < 1 ||
+                subjects.length > 50 ||
+                new Set(subjects).size !== subjects.length ||
                 subjects.some((subject) => !/^user:[A-Za-z0-9_.:@+-]{1,195}$/.test(subject)) ||
-                new Set(emails).size !== emails.length || emails.some((email) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+                new Set(emails).size !== emails.length ||
+                emails.some((email) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+            ) {
                 throw new Error("audio_journal_participants_invalid");
             }
-            await this.post("intent", { participants: subjects.map((subject, index) => ({ subject, email: emails[index] })) });
+            await this.post("intent", {
+                participants: subjects.map((subject, index) => ({ subject, email: emails[index] })),
+            });
             this.state = "recording";
+        });
+    }
+
+    /** Persist a bounded verified snapshot. This is not a publication receipt. */
+    members(participants: readonly AudioParticipant[], observedAt: number): Promise<void> {
+        const snapshot = participants.map((participant) => ({
+            subject: participant.subject,
+            email: participant.email?.toLowerCase() ?? "",
+        }));
+        return this.enqueue(async () => {
+            if (
+                this.state !== "recording" ||
+                this.membersCount >= 500 ||
+                snapshot.length > 50 ||
+                !Number.isSafeInteger(observedAt) ||
+                observedAt < 0 ||
+                observedAt > this.now() ||
+                new Set(snapshot.map((item) => item.subject)).size !== snapshot.length ||
+                new Set(snapshot.map((item) => item.email)).size !== snapshot.length ||
+                snapshot.some(
+                    (item) =>
+                        !/^user:[A-Za-z0-9_.:@+-]{1,195}$/.test(item.subject) ||
+                        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item.email),
+                )
+            ) {
+                throw new Error("audio_journal_members_invalid");
+            }
+            await this.post("members", { participants: snapshot, observedAt });
+            this.membersCount++;
         });
     }
 
@@ -58,13 +108,15 @@ export class AutomaticAudioJournal {
         return this.enqueue(async () => {
             if (this.state !== "recording") throw new Error("audio_journal_state_invalid");
             await this.post("dirty", {});
+            this.tainted = true;
             this.state = "dirty";
         });
     }
 
     room(roomName: string): Promise<void> {
         return this.enqueue(async () => {
-            if (this.state !== "recording" || this.roomHash || !/^rayven-recording-[0-9a-f-]{36}$/.test(roomName)) throw new Error("audio_journal_room_invalid");
+            if (this.state !== "recording" || this.roomHash || !/^rayven-recording-[0-9a-f-]{36}$/.test(roomName))
+                throw new Error("audio_journal_room_invalid");
             const roomHash = createHash("sha256").update(roomName).digest("hex");
             await this.post("room", { roomHash });
             this.roomHash = roomHash;
@@ -74,8 +126,14 @@ export class AutomaticAudioJournal {
     started(roomName: string, egressId: string): Promise<void> {
         return this.enqueue(async () => {
             const roomHash = createHash("sha256").update(roomName).digest("hex");
-            if (this.state !== "recording" || !this.roomHash || this.roomHash !== roomHash || this.egressId ||
-                !/^[A-Za-z0-9_.:@+-]{1,200}$/.test(egressId)) throw new Error("audio_journal_egress_invalid");
+            if (
+                this.state !== "recording" ||
+                !this.roomHash ||
+                this.roomHash !== roomHash ||
+                this.egressId ||
+                !/^[A-Za-z0-9_.:@+-]{1,200}$/.test(egressId)
+            )
+                throw new Error("audio_journal_egress_invalid");
             await this.post("started", { roomHash, egressId });
             this.egressId = egressId;
         });
@@ -83,7 +141,8 @@ export class AutomaticAudioJournal {
 
     heartbeat(): Promise<void> {
         return this.enqueue(async () => {
-            if (this.state !== "recording" || !this.roomHash || !this.egressId) throw new Error("audio_journal_state_invalid");
+            if (this.state !== "recording" || !this.roomHash || !this.egressId)
+                throw new Error("audio_journal_state_invalid");
             await this.post("heartbeat", { roomHash: this.roomHash, egressId: this.egressId });
         });
     }
@@ -93,16 +152,140 @@ export class AutomaticAudioJournal {
             if (this.state !== "recording" && this.state !== "dirty") throw new Error("audio_journal_state_invalid");
             if (!/^[A-Za-z0-9_.:@+-]{1,200}$/.test(egressId)) throw new Error("audio_journal_egress_invalid");
             if (!this.egressId || this.egressId !== egressId) throw new Error("audio_journal_egress_invalid");
-            if (!/^[a-f0-9]{64}$/.test(output.sha256) || output.key !== audioTargetKey(this.recordingId) || !Number.isSafeInteger(output.bytes) || output.bytes <= 0) throw new Error("audio_journal_output_invalid");
+            if (
+                !/^[a-f0-9]{64}$/.test(output.sha256) ||
+                output.key !== audioTargetKey(this.recordingId) ||
+                !Number.isSafeInteger(output.bytes) ||
+                output.bytes <= 0
+            )
+                throw new Error("audio_journal_output_invalid");
             await this.post("closed", { egressId, sha256: output.sha256, audioKey: output.key, bytes: output.bytes });
             this.state = "closed";
         });
     }
 
+    /** Send a completed proof only to the quarantine endpoint. It never grants ACLs. */
+    async sendQuarantinedReceipt(
+        proof: QuarantinedAudioProof,
+        output: { sha256: string; key: string; bytes: number },
+    ): Promise<void> {
+        const token = await this.createReceipt(proof, output);
+        const response = await this.request(new URL("/v2/workadventure/receipts", this.endpoint), {
+            method: "POST",
+            headers: {
+                "content-type": "text/plain",
+                ...(this.access
+                    ? {
+                          "CF-Access-Client-Id": this.access.clientId,
+                          "CF-Access-Client-Secret": this.access.clientSecret,
+                      }
+                    : {}),
+            },
+            body: token,
+            redirect: "error",
+            signal: AbortSignal.timeout(10_000),
+        });
+        if (response.status !== 202) throw new Error("audio_receipt_unconfirmed");
+        const ack: unknown = await response.json();
+        if (!ack || typeof ack !== "object" || !("status" in ack) || ack.status !== "quarantined")
+            throw new Error("audio_receipt_unconfirmed");
+    }
+
+    /**
+     * Requests ACL publication only after the same signed receipt has been
+     * quarantined. The ledger independently verifies Access identity and the
+     * active ATS directory; a failure leaves the recording private.
+     */
+    async releaseQuarantinedReceipt(
+        proof: QuarantinedAudioProof,
+        output: { sha256: string; key: string; bytes: number },
+    ): Promise<void> {
+        const token = await this.createReceipt(proof, output);
+        const response = await this.request(new URL("/v2/workadventure/release", this.endpoint), {
+            method: "POST",
+            headers: {
+                "content-type": "text/plain",
+                ...(this.access
+                    ? {
+                          "CF-Access-Client-Id": this.access.clientId,
+                          "CF-Access-Client-Secret": this.access.clientSecret,
+                      }
+                    : {}),
+            },
+            body: token,
+            redirect: "error",
+            signal: AbortSignal.timeout(10_000),
+        });
+        if (!response.ok) throw new Error("audio_release_unconfirmed");
+        const ack: unknown = await response.json();
+        if (!ack || typeof ack !== "object" || !("status" in ack) || ack.status !== "released")
+            throw new Error("audio_release_unconfirmed");
+    }
+
+    private async createReceipt(
+        proof: QuarantinedAudioProof,
+        output: { sha256: string; key: string; bytes: number },
+    ): Promise<string> {
+        const at = this.now();
+        if (
+            this.state !== "closed" ||
+            this.tainted ||
+            !this.roomHash ||
+            !this.egressId ||
+            output.key !== audioTargetKey(this.recordingId) ||
+            !/^[a-f0-9]{64}$/.test(output.sha256) ||
+            !Number.isSafeInteger(output.bytes) ||
+            output.bytes <= 0 ||
+            !Number.isSafeInteger(proof.startedAt) ||
+            !Number.isSafeInteger(proof.endedAt) ||
+            proof.startedAt <= 0 ||
+            proof.endedAt <= proof.startedAt ||
+            proof.endedAt > at ||
+            proof.participants.length < 1 ||
+            proof.participants.length > 50 ||
+            proof.participants.some(
+                (p) =>
+                    !/^user:[A-Za-z0-9_.:@+-]{1,195}$/.test(p.subject) ||
+                    p.authenticated !== true ||
+                    !Number.isSafeInteger(p.joinedAt) ||
+                    !Number.isSafeInteger(p.leftAt) ||
+                    p.joinedAt < proof.startedAt ||
+                    p.leftAt > proof.endedAt ||
+                    p.joinedAt >= p.leftAt,
+            )
+        )
+            throw new Error("audio_receipt_invalid");
+        return new SignJWT({
+            version: 2,
+            recordingId: this.recordingId,
+            spaceId: this.spaceId,
+            egressId: this.egressId,
+            roomHash: this.roomHash,
+            contentSha256: output.sha256,
+            startsAt: proof.startedAt,
+            endsAt: proof.endedAt,
+            participants: proof.participants,
+            membershipComplete: true,
+            stoppedCleanly: true,
+        })
+            .setProtectedHeader({ alg: "HS256" })
+            .setIssuer("rayven-workadventure-recording")
+            .setAudience("rayven-meetings-workadventure")
+            .setJti(randomUUID())
+            .setIssuedAt(at)
+            .setExpirationTime(at + 60)
+            .sign(new TextEncoder().encode(this.signingKey));
+    }
+
     private enqueue(action: () => Promise<void>): Promise<void> {
         const operation = this.pending.then(async () => {
             if (this.state === "failed") throw new Error("audio_journal_unresolved");
-            try { await action(); } catch (error) { this.state = "failed"; throw error; }
+            try {
+                await action();
+            } catch (error) {
+                this.state = "failed";
+                throw error;
+            }
         });
         this.pending = operation.catch(() => undefined);
         return operation;
@@ -111,7 +294,15 @@ export class AutomaticAudioJournal {
     private async post(kind: JournalKind, extra: Record<string, unknown>): Promise<void> {
         const at = this.now();
         const sequence = this.sequence;
-        const token = await new SignJWT({ version: 2, kind, recordingId: this.recordingId, sequence, spaceId: this.spaceId, occurredAt: at, ...extra })
+        const token = await new SignJWT({
+            version: 2,
+            kind,
+            recordingId: this.recordingId,
+            sequence,
+            spaceId: this.spaceId,
+            occurredAt: at,
+            ...extra,
+        })
             .setProtectedHeader({ alg: "HS256" })
             .setIssuer("rayven-workadventure-recording")
             .setAudience("rayven-meetings-workadventure")
@@ -120,17 +311,38 @@ export class AutomaticAudioJournal {
             .setExpirationTime(at + 60)
             .sign(new TextEncoder().encode(this.signingKey));
         const response = await this.request(this.endpoint, {
-            method: "POST", headers: {
+            method: "POST",
+            headers: {
                 "content-type": "text/plain",
-                ...(this.access ? { "CF-Access-Client-Id": this.access.clientId, "CF-Access-Client-Secret": this.access.clientSecret } : {}),
-            }, body: token,
-            redirect: "error", signal: AbortSignal.timeout(10_000),
+                ...(this.access
+                    ? {
+                          "CF-Access-Client-Id": this.access.clientId,
+                          "CF-Access-Client-Secret": this.access.clientSecret,
+                      }
+                    : {}),
+            },
+            body: token,
+            redirect: "error",
+            signal: AbortSignal.timeout(10_000),
         });
         if (!response.ok) throw new Error("audio_journal_request_failed");
         const ack: unknown = await response.json();
-        const expected = kind === "intent" || kind === "room" || kind === "started" || kind === "heartbeat" ? "recording" : kind === "closed" && this.state === "dirty" ? "dirty" : kind;
-        if (!ack || typeof ack !== "object" || !("recordingId" in ack) || !("sequence" in ack) || !("status" in ack) ||
-            ack.recordingId !== this.recordingId || ack.sequence !== sequence || ack.status !== expected) {
+        const expected =
+            kind === "intent" || kind === "members" || kind === "room" || kind === "started" || kind === "heartbeat"
+                ? "recording"
+                : kind === "closed" && this.state === "dirty"
+                  ? "dirty"
+                  : kind;
+        if (
+            !ack ||
+            typeof ack !== "object" ||
+            !("recordingId" in ack) ||
+            !("sequence" in ack) ||
+            !("status" in ack) ||
+            ack.recordingId !== this.recordingId ||
+            ack.sequence !== sequence ||
+            ack.status !== expected
+        ) {
             throw new Error("audio_journal_ack_invalid");
         }
         this.sequence++;

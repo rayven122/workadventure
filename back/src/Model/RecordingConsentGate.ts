@@ -42,8 +42,13 @@ export class RecordingConsentGate {
 
     /** Returns a revision that must be checked again after the external start. */
     public requestStart(subject: string): number {
-        if (this.phase !== "idle" || !this.participants.has(subject) || this.participants.size === 0 ||
-            this.approvals.size !== this.participants.size) throw new Error("Consent is incomplete");
+        if (
+            this.phase !== "idle" ||
+            !this.participants.has(subject) ||
+            this.participants.size === 0 ||
+            this.approvals.size !== this.participants.size
+        )
+            throw new Error("Consent is incomplete");
         this.phase = "starting";
         return this.revision;
     }
@@ -75,7 +80,9 @@ export class RecordingConsentGate {
         this.invalidate();
     }
 
-    public getPhase(): string { return this.phase; }
+    public getPhase(): string {
+        return this.phase;
+    }
 
     private invalidate(): void {
         this.revision++;

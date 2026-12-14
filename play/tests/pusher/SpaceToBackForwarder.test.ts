@@ -1,12 +1,14 @@
 import type { SubMessage } from "@workadventure/messages";
-import { FilterType, SpaceUser } from "@workadventure/messages";
+import { FilterType, PusherToBackSpaceMessage, SpaceUser } from "@workadventure/messages";
 import { describe, it, vi, expect } from "vitest";
 import { mock } from "vitest-mock-extended";
+import { RecordingMembershipShadow } from "../../../back/src/Model/RecordingMembershipShadow";
 import type { Space } from "../../src/pusher/models/Space";
 import type { Query } from "../../src/pusher/models/SpaceQuery";
 import { SpaceToBackForwarder } from "../../src/pusher/models/SpaceToBackForwarder";
 import type { SpaceToFrontDispatcher } from "../../src/pusher/models/SpaceToFrontDispatcher";
 import type { BackSpaceConnection } from "../../src/pusher/models/Websocket/SocketData";
+import type { SocketData } from "../../src/pusher/models/Websocket/SocketData";
 import { eventProcessor } from "../../src/pusher/models/eventProcessorInit";
 import type { PusherWebSocket } from "../../src/pusher/services/PusherWebSocket";
 
@@ -15,6 +17,82 @@ vi.mock("../../src/pusher/enums/EnvironmentVariable", () => import("./mocks/push
 //TODO : see if there are not too many repetitions in the tests
 const flushPromises = () => new Promise(setImmediate);
 describe("SpaceToBackForwarder", () => {
+    it("assigns consecutive shadow cursors and changes generation on reconnect", async () => {
+        vi.stubEnv("RAYVEN_RECORDING_EVIDENCE_SHADOW", "true");
+        try {
+            const write1 = vi.fn();
+            const write2 = vi.fn();
+            const first = mock<BackSpaceConnection>({ write: write1, closed: false });
+            const second = mock<BackSpaceConnection>({ write: write2, closed: false });
+            const space = { name: "room", spaceStreamToBackPromise: Promise.resolve(first) } as unknown as Space;
+            const forwarder = new SpaceToBackForwarder(space, eventProcessor, undefined, () => true);
+            const join = forwarder.recordingCursor(first);
+            expect(join).toMatchObject({ spaceName: "room", sequence: 0 });
+            const event = { $case: "syncSpaceUsersMessage" as const, syncSpaceUsersMessage: { spaceName: "room", users: [] } };
+            forwarder.forwardMessageToSpaceBack(event);
+            forwarder.forwardMessageToSpaceBack(event);
+            await flushPromises();
+            const one = write1.mock.calls[0]?.[0].recordingMembershipCursor;
+            const two = write1.mock.calls[1]?.[0].recordingMembershipCursor;
+            expect(one).toMatchObject({ spaceName: "room", generation: join?.generation, sequence: 1 });
+            expect(two).toMatchObject({ spaceName: "room", generation: one.generation, sequence: 2 });
+            const receiver = new RecordingMembershipShadow();
+            expect(receiver.observe("room", join)).toBe(true);
+            const decode = (n: number) => PusherToBackSpaceMessage.decode(PusherToBackSpaceMessage.encode(write1.mock.calls[n]?.[0]).finish());
+            expect(receiver.observe("room", decode(0).recordingMembershipCursor)).toBe(true);
+            expect(receiver.observe("room", decode(1).recordingMembershipCursor)).toBe(true);
+            const missing = new RecordingMembershipShadow();
+            expect(missing.observe("room", join)).toBe(true);
+            expect(missing.observe("room", decode(1).recordingMembershipCursor)).toBe(false);
+            space.spaceStreamToBackPromise = Promise.resolve(second);
+            forwarder.forwardMessageToSpaceBack(event);
+            await flushPromises();
+            const reconnected = write2.mock.calls[0]?.[0].recordingMembershipCursor;
+            expect(reconnected).toMatchObject({ spaceName: "room", sequence: 0 });
+            expect(reconnected.generation).not.toBe(one.generation);
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+    it("does not send a barrier ahead of a pending membership query", async () => {
+        const write = vi.fn();
+        const connection = mock<BackSpaceConnection>({ write, closed: false });
+        const space = { name: "room", spaceStreamToBackPromise: Promise.resolve(connection) } as unknown as Space;
+        const forwarder = new SpaceToBackForwarder(space, eventProcessor, undefined, () => true);
+        let resolve!: () => void;
+        const pending = new Promise<void>((done) => { resolve = done; });
+        const tracked = (forwarder as unknown as { trackMembership(p: Promise<void>): Promise<void> }).trackMembership(pending);
+        const barrier = forwarder.forwardShadowBarrier({ spaceName: "room", barrierId: "id" });
+        await flushPromises();
+        expect(write).not.toHaveBeenCalled();
+        resolve();
+        await Promise.all([tracked, barrier]);
+        await flushPromises();
+        expect(write.mock.calls[0]?.[0].message.$case).toBe("recordingEvidenceBarrier");
+    });
+    it("does not attest a barrier after an ambiguous membership query", async () => {
+        const write = vi.fn();
+        const connection = mock<BackSpaceConnection>({ write, closed: false });
+        const space = { name: "room", spaceStreamToBackPromise: Promise.resolve(connection) } as unknown as Space;
+        const forwarder = new SpaceToBackForwarder(space, eventProcessor, undefined, () => true);
+        await expect((forwarder as unknown as { trackMembership(p: Promise<void>): Promise<void> }).trackMembership(Promise.reject(new Error("timeout")))).rejects.toThrow();
+        await forwarder.forwardShadowBarrier({ spaceName: "room", barrierId: "id" });
+        await flushPromises();
+        expect(write).not.toHaveBeenCalled();
+    });
+    it("rejects client-supplied recording invitations and disconnects", () => {
+        const space = mock<Space>({ users: new Map() });
+        const forwarder = new SpaceToBackForwarder(space, eventProcessor);
+        const sender = mock<SocketData>({ spaceUserId: "attacker" });
+        expect(() => forwarder.sendPrivateEvent({ spaceName: "room", receiverUserId: "victim", spaceEvent: {
+            event: { $case: "automaticAudioInvitationMessage", automaticAudioInvitationMessage: {
+                recordingId: "id", serverUrl: "wss://attacker.invalid", token: "token",
+            } },
+        } }, sender)).toThrow("Server-only private event");
+        expect(() => forwarder.sendPrivateEvent({ spaceName: "room", receiverUserId: "victim", spaceEvent: {
+            event: { $case: "automaticAudioDisconnectMessage", automaticAudioDisconnectMessage: { recordingId: "id" } },
+        } }, sender)).toThrow("Server-only private event");
+    });
     describe("registerUser", () => {
         it("should throw an error if the user is already added", async () => {
             const mockSocket = mock<PusherWebSocket>({

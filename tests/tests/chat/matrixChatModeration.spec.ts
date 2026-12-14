@@ -32,7 +32,9 @@ test.describe("chat moderation @matrix @nowebkit", () => {
         await ChatUtils.openCreateRoomDialog(page);
         const publicChatRoomName = ChatUtils.getRandomName();
         await page.getByTestId("createRoomName").fill(publicChatRoomName);
-        await page.getByTestId("createRoomButton").click();
+        const inviteButton = page.getByTestId("createRoomButton");
+        await expect(inviteButton).toBeEnabled();
+        await inviteButton.click();
 
         await expect(page.getByText(publicChatRoomName)).toBeAttached();
 

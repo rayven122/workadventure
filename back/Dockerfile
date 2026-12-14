@@ -11,7 +11,7 @@ RUN npm run tag-version && npm run ts-proto
 FROM node:24-trixie-slim
 EXPOSE 8080 50051
 WORKDIR /usr/src
-RUN apt-get update && apt-get install -y git curl
+RUN apt-get update && apt-get install -y --no-install-recommends git curl ffmpeg && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
 COPY back/package.json back/package.json
 COPY libs/messages/package.json libs/messages/package.json
