@@ -246,6 +246,33 @@ describe("Space test", () => {
         space.spacePeerManager.destroy();
     });
 
+    it("tells the person when this browser cannot join the recording room (OPS-290)", async () => {
+        const unavailable = vi.spyOn(recordingStore, "showAutomaticRecordingUnavailable").mockImplementation(() => undefined);
+        const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        audioRecordingMocks.start.mockRejectedValueOnce(new Error("could not connect"));
+        const space = await Space.create(
+            "recording-unavailable-test",
+            FilterType.ALL_USERS,
+            defaultRoomConnectionMock,
+            defaultPropertiesToSync,
+            signal,
+            { metadata: new Map() },
+        );
+        space.dispatchPrivateMessage({
+            spaceName: "recording-unavailable-test",
+            sender: createSpaceUser({ spaceUserId: "user" }),
+            spaceEvent: {
+                event: {
+                    $case: "automaticAudioInvitationMessage",
+                    automaticAudioInvitationMessage: { recordingId: "id", serverUrl: "wss://example.test", token: "token" },
+                },
+            },
+        } as never);
+        await vi.waitFor(() => expect(unavailable).toHaveBeenCalledOnce());
+        expect(error).toHaveBeenCalledWith("automatic_audio_publisher_start_failed");
+        space.spacePeerManager.destroy();
+    });
+
     it("should return a error when pass a empty string as spaceName", async () => {
         const spaceName = "";
 

@@ -12,7 +12,7 @@ function setup() {
         createRoom: vi.fn().mockResolvedValue(undefined),
         generateRecordingRoomToken: vi.fn().mockResolvedValue("token"),
         getLivekitFrontendUrl: vi.fn().mockReturnValue("wss://livekit.invalid"),
-        confirmRecordingRoomParticipants: vi.fn().mockResolvedValue(undefined),
+        confirmRecordingRoomParticipants: vi.fn().mockResolvedValue(new Set(["one", "two"])),
         startRecording: vi.fn().mockImplementation(async (room: string) => ({ egressId: "egress-1", roomName: getLivekitRoomName(room) })),
         stopRecording: vi.fn().mockResolvedValue(undefined),
         confirmRecordingStopped: vi.fn().mockResolvedValue(true),
@@ -152,6 +152,35 @@ describe("dedicated audio room", () => {
             call[0].spaceEvent.event.$case === "automaticAudioDisconnectMessage")).toBe(true);
         expect(f.livekit.startRecording).not.toHaveBeenCalled();
         expect(f.livekit.deleteRecordingRoomAndConfirm).toHaveBeenCalledOnce();
+    });
+    it("records whoever connected and reports the others as missing (OPS-290)", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
+        const f = setup();
+        f.livekit.confirmRecordingRoomParticipants.mockResolvedValue(new Set(["one"]));
+        await f.driver.start(members, recordingId, f.journal);
+        expect(f.livekit.startRecording).toHaveBeenCalledOnce();
+        expect(f.livekit.confirmRecordingRoomParticipants.mock.calls.length).toBeGreaterThan(1);
+        await f.driver.verifyRunning();
+        await f.driver.stop({ quarantine: true });
+        expect(f.driver.getMissingSubjects()).toEqual(["user:two"]);
+    });
+    it("counts someone who connects later as recorded (OPS-290)", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
+        const f = setup();
+        f.livekit.confirmRecordingRoomParticipants.mockResolvedValue(new Set(["one"]));
+        await f.driver.start(members, recordingId, f.journal);
+        f.livekit.confirmRecordingRoomParticipants.mockResolvedValue(new Set(["one", "two"]));
+        await f.driver.verifyRunning();
+        f.livekit.confirmRecordingRoomParticipants.mockResolvedValue(new Set(["one"]));
+        await f.driver.stop({ quarantine: true });
+        expect(f.driver.getMissingSubjects()).toEqual([]);
+    });
+    it("never starts when nobody reached the recording room (OPS-290)", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
+        const f = setup();
+        f.livekit.confirmRecordingRoomParticipants.mockResolvedValue(new Set());
+        await expect(f.driver.start(members, recordingId, f.journal)).rejects.toThrow("audio_room_membership_unverified");
+        expect(f.livekit.startRecording).not.toHaveBeenCalled();
     });
     it("detects a participant identity changing after recording starts", async () => {
         vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");

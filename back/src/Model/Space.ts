@@ -240,6 +240,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                                       {
                                           getTransferredVideo: () => driver.getTransferredVideo(),
                                           getTransferredScreen: () => driver.getTransferredScreen(),
+                                          getMissingSubjects: () => driver.getMissingSubjects(),
                                           resolveSchedule: resolveRecordingSchedule,
                                           allowStage: process.env.RAYVEN_AUTO_AUDIO_RECEIPT_ENABLED === "true",
                                       },

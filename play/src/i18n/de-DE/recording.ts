@@ -28,6 +28,8 @@ const recording: DeepPartial<Translation["recording"]> = {
         downloadFailedNotification: "Herunterladen der Aufnahme fehlgeschlagen",
         recordingComplete: "Aufnahme abgeschlossen",
         recordingIsInProgress: "Aufnahme läuft",
+        automaticRecordingUnavailable: "This meeting is being recorded, but your voice and video are not.",
+        automaticRecordingUnavailableDesc: "Your browser could not reach the recording server. Outside the office, connect Cloudflare WARP and rejoin the meeting.",
         unexpectedlyStoppedNotification: "Die Aufnahme wurde unerwartet beendet",
         recordingSaved: "Ihre Aufnahme wurde erfolgreich gespeichert.",
         howToAccess: "So greifen Sie auf Ihre Aufnahmen zu:",
