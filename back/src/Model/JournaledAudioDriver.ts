@@ -31,6 +31,8 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         private readonly media: {
             /** OPS-275: the private video object copied with the audio, if any. */
             getTransferredVideo?: () => { sha256: string; key: string; bytes: number } | undefined;
+            /** OPS-275: the separate screen-share MP4, present only when exactly one share was seen. */
+            getTransferredScreen?: () => { sha256: string; key: string; bytes: number } | undefined;
             /** Resolve the reservation at start; a missing or failed lookup records unscheduled (admin-only). */
             resolveSchedule?: () => Promise<RecordingSchedule | undefined>;
             /** Create the admin-only ledger meeting when the receipt is not released. */
@@ -216,19 +218,21 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             // Receipt acceptance alone remains private. Publication independently
             // checks Access identity and the active ATS directory.
             const video = this.media.getTransferredVideo?.();
-            if (eligible && proof && !this.evidencePoisoned) await journal.sendQuarantinedReceipt(proof, output, video);
+            const screen = video ? this.media.getTransferredScreen?.() : undefined;
+            if (eligible && proof && !this.evidencePoisoned)
+                await journal.sendQuarantinedReceipt(proof, output, video, screen);
             if (eligible && proof && !this.evidencePoisoned) {
                 // Only a reservation-bound recording may ask for publication (which also
                 // stages it). An unscheduled one is staged for administrators only.
                 if (journal.scheduled && this.allowRelease) {
                     try {
-                        await journal.releaseQuarantinedReceipt(proof, output, video);
+                        await journal.releaseQuarantinedReceipt(proof, output, video, screen);
                     } catch {
                         console.error("automatic_audio_release_pending");
                     }
                 } else if (this.media.allowStage) {
                     try {
-                        await journal.stageQuarantinedReceipt(proof, output, video);
+                        await journal.stageQuarantinedReceipt(proof, output, video, screen);
                     } catch {
                         console.error("automatic_audio_stage_pending");
                     }

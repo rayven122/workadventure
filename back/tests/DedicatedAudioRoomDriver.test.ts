@@ -66,6 +66,60 @@ describe("dedicated audio room", () => {
         expect(f.driver.getTransferred()).toEqual({ sha256: "a".repeat(64), key: "audio/private.m4a", bytes: 5 });
         expect(f.driver.getTransferredVideo()).toEqual(video);
     });
+    it("records the screen share separately and keeps it only when exactly one share was seen (OPS-275)", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
+        vi.stubEnv("RAYVEN_AUTO_MEDIA_VIDEO", "true");
+        const run = async (shares: number[]) => {
+            const f = setup();
+            const counts = [...shares];
+            Object.assign(f.livekit, { countRecordingRoomScreenShares: vi.fn(async () => counts.shift() ?? 0) });
+            f.livekit.startRecording.mockImplementation(async (room: string, _u: unknown, _f: string, _id: string, _l: string, _a: boolean, _v: boolean, screen?: boolean) =>
+                ({ egressId: screen ? "egress-screen" : "egress-1", roomName: getLivekitRoomName(room) }));
+            f.livekit.getFinalAudioArtifact.mockImplementation(async (_e: string, _r: string, _id: string, kind: boolean | "screen") =>
+                ({ sourceKey: `quarantine/${recordingId}${kind === "screen" ? "-screen" : ""}.mp4`, bytes: 5, startedAt: 10, endedAt: 15 }));
+            const video = { sha256: "b".repeat(64), key: "video/private.mp4", bytes: 50 };
+            const screen = { sha256: "c".repeat(64), key: "screen/private.mp4", bytes: 20 };
+            f.transfer.mockImplementation(async (_id: string, _artifact: unknown, screenArtifact?: unknown) =>
+                ({ sha256: "a".repeat(64), key: "audio/private.m4a", bytes: 5, video, ...(screenArtifact ? { screen } : {}) }));
+            await f.driver.start(members, recordingId, f.journal);
+            for (const _ of shares) await f.driver.verifyRunning();
+            await f.driver.stop({ quarantine: true });
+            return { f, screen };
+        };
+        const one = await run([0, 1, 1]);
+        expect(one.f.livekit.startRecording.mock.calls[1].slice(4)).toEqual(["grid", false, true, true]);
+        expect(one.f.journal.started).toHaveBeenCalledWith(expect.any(String), "egress-1");
+        expect(one.f.livekit.stopRecording).toHaveBeenCalledWith("egress-screen");
+        expect(one.f.transfer.mock.calls[0][2]).toEqual({ sourceKey: `quarantine/${recordingId}-screen.mp4`, bytes: 5, startedAt: 10, endedAt: 15 });
+        expect(one.f.driver.getTransferredScreen()).toEqual(one.screen);
+
+        const two = await run([1, 2]);
+        expect(two.f.transfer.mock.calls[0][2]).toBeUndefined();
+        expect(two.f.driver.getTransferredScreen()).toBeUndefined();
+
+        const none = await run([0, 0]);
+        expect(none.f.transfer.mock.calls[0][2]).toBeUndefined();
+    });
+    it("keeps recording without the screen share when its composite cannot start (OPS-275)", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
+        vi.stubEnv("RAYVEN_AUTO_MEDIA_VIDEO", "true");
+        const f = setup();
+        const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            Object.assign(f.livekit, { countRecordingRoomScreenShares: vi.fn().mockResolvedValue(1) });
+            f.livekit.startRecording.mockReset();
+            f.livekit.startRecording
+                .mockImplementationOnce(async (room: string) => ({ egressId: "egress-1", roomName: getLivekitRoomName(room) }))
+                .mockRejectedValueOnce(new Error("no capacity"));
+            f.transfer.mockResolvedValue({ sha256: "a".repeat(64), key: "audio/private.m4a", bytes: 5, video: { sha256: "b".repeat(64), key: "video/private.mp4", bytes: 50 } });
+            await f.driver.start(members, recordingId, f.journal);
+            await f.driver.verifyRunning();
+            await f.driver.stop({ quarantine: true });
+            expect(f.livekit.stopRecording).toHaveBeenCalledTimes(1);
+            expect(f.transfer.mock.calls[0][2]).toBeUndefined();
+            expect(f.driver.getTransferredVideo()).toBeDefined();
+        } finally { quiet.mockRestore(); }
+    });
     it("fails closed when a video recording produced no video object (OPS-275)", async () => {
         vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
         vi.stubEnv("RAYVEN_AUTO_MEDIA_VIDEO", "true");

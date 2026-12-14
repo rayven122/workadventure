@@ -36,6 +36,28 @@ describe("automatic audio recovery", () => {
         expect(f.client.stopEgress).toHaveBeenCalledWith("egress-1");
         expect(f.rooms.deleteRoom).toHaveBeenCalledWith(room);
     });
+    it("matches only the camera composite when the journaled Egress was lost, never the screen share (OPS-275)", async () => {
+        vi.stubEnv("RAYVEN_AUTO_MEDIA_VIDEO", "true");
+        try {
+            const f = setup();
+            const lost = { ...row, egressHash: null };
+            f.request.mockImplementation(async (_url, init) => {
+                const { payload } = await jwtVerify(String(init?.body), new TextEncoder().encode(key), { algorithms: ["HS256"],
+                    issuer: "rayven-workadventure-recovery", audience: "rayven-meetings-workadventure-recovery", currentDate: new Date(now * 1000) });
+                f.calls.push(String(payload.kind));
+                if (payload.kind === "list") return Response.json({ status: "ok", sessions: [lost] });
+                return Response.json({ status: "claimed", claimId: "12345678-1234-4123-8123-123456789abc", session: { ...lost, state: undefined, occurredAt: now } });
+            });
+            const camera = { ...candidate, request: { case: "roomComposite", value: { audioOnly: false } } } as unknown as EgressInfo;
+            const screen = { ...candidate, egressId: "egress-screen", request: { case: "roomComposite", value: { audioOnly: false, videoOnly: true } } } as unknown as EgressInfo;
+            f.client.listEgress.mockImplementation(async (options?: { egressId?: string }) => options?.egressId
+                ? [{ ...camera, status: EgressStatus.EGRESS_COMPLETE }] : [camera, screen]);
+            // One camera match is claimed and stopped; a lost ACK still needs manual settlement.
+            expect(await f.runner.run()).toEqual({ claimed: 1, stopped: 0, unresolved: 1 });
+            expect(f.client.stopEgress).toHaveBeenCalledWith("egress-1");
+            expect(f.client.stopEgress).not.toHaveBeenCalledWith("egress-screen");
+        } finally { vi.unstubAllEnvs(); }
+    });
     it("never stops an Egress when the room or Egress identity differs", async () => {
         const f = setup();
         f.client.listEgress.mockResolvedValue([{ ...candidate, roomName: "another-room" }]);

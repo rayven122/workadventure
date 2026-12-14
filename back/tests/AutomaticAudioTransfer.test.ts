@@ -93,6 +93,32 @@ describe("private audio transfer", () => {
         expect(result.video).toEqual({ sha256: createHash("sha256").update(body).digest("hex"), key: expect.stringMatching(/^video\/[0-9a-f-]{36}\.mp4$/), bytes: body.length });
         expect(result.video?.key.slice(6)).toBe(result.key.slice(6, -4) + ".mp4");
     });
+    it("copies the separate screen share to its own private key, only with the camera video (OPS-275)", async () => {
+        const f = setup();
+        const keys: string[] = [];
+        const read: string[] = [];
+        f.source.send.mockImplementation(async (command: unknown) => {
+            if (!(command instanceof GetObjectCommand)) throw new Error("unexpected command");
+            read.push(String(command.input.Key));
+            return { Body: Readable.from([body]), ContentLength: body.length };
+        });
+        f.dest.send.mockImplementation(async (command: unknown) => {
+            if (command instanceof PutObjectCommand) {
+                keys.push(String(command.input.Key));
+                return {};
+            }
+            if (command instanceof HeadObjectCommand) return { ContentLength: body.length, ChecksumSHA256: checksum };
+            throw new Error("unexpected command");
+        });
+        const screen = { ...artifact, sourceKey: `quarantine/${id}-screen.mp4` };
+        const result = await transferAutomaticAudio({ ...f.options, video: true, screen });
+        expect(read).toEqual([`quarantine/${id}.mp4`, `quarantine/${id}-screen.mp4`]);
+        expect(keys).toHaveLength(3);
+        expect(result.screen).toEqual({ sha256: createHash("sha256").update(body).digest("hex"), key: expect.stringMatching(/^screen\/[0-9a-f-]{36}\.mp4$/), bytes: body.length });
+        expect(result.screen?.key.slice(7)).toBe(result.video?.key.slice(6));
+        await expect(transferAutomaticAudio({ ...setup().options, screen })).rejects.toThrow("audio_transfer_config_invalid");
+        await expect(transferAutomaticAudio({ ...setup().options, video: true, screen: artifact })).rejects.toThrow("audio_transfer_config_invalid");
+    });
     it("never copies a video from an audio-only m4a source (OPS-275)", async () => {
         const f = setup();
         const m4a = { ...artifact, sourceKey: `quarantine/${id}.m4a` };

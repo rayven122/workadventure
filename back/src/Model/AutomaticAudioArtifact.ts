@@ -11,7 +11,8 @@ export function readFinalAudioArtifact(
     egressId: string,
     roomName: string,
     recordingId: string,
-    video = false,
+    /** false: audio only. true: the camera composite with audio. "screen": OPS-275 screen share only. */
+    video: boolean | "screen" = false,
 ): FinalAudioArtifact {
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(recordingId))
         throw new Error("audio_recording_identity_invalid");
@@ -21,13 +22,17 @@ export function readFinalAudioArtifact(
         info.status !== EgressStatus.EGRESS_COMPLETE ||
         info.request.case !== "roomComposite" ||
         info.request.value.audioOnly !== !video ||
+        Boolean(info.request.value.videoOnly) !== (video === "screen") ||
         info.fileResults.length !== 1
     ) {
         throw new Error("audio_egress_not_complete");
     }
     const file = info.fileResults[0];
-    if (!file || ![`quarantine/${recordingId}.mp4`, `quarantine/${recordingId}.m4a`].includes(file.filename))
-        throw new Error("audio_egress_file_invalid");
+    const names =
+        video === "screen"
+            ? [`quarantine/${recordingId}-screen.mp4`]
+            : [`quarantine/${recordingId}.mp4`, `quarantine/${recordingId}.m4a`];
+    if (!file || !names.includes(file.filename)) throw new Error("audio_egress_file_invalid");
     const bytes = Number(file.size);
     const startedAt = Number(file.startedAt / 1_000_000_000n);
     const endedAt = Number(file.endedAt / 1_000_000_000n);

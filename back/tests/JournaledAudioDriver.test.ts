@@ -117,7 +117,7 @@ describe("journaled automatic audio", () => {
         await wrapped.start(members);
         await wrapped.stop({ quarantine: true });
         expect(journal.dirty).not.toHaveBeenCalled();
-        expect(journal.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output, undefined);
+        expect(journal.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output, undefined, undefined);
         expect(journal.closed.mock.invocationCallOrder[0]).toBeLessThan(journal.sendQuarantinedReceipt.mock.invocationCallOrder[0]);
     });
 
@@ -128,8 +128,8 @@ describe("journaled automatic audio", () => {
             () => "egress", () => 0, () => output, async () => proof, async () => undefined, true, true, true);
         await wrapped.start(members);
         await wrapped.stop({ quarantine: true });
-        expect(journal.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output, undefined);
-        expect(journal.releaseQuarantinedReceipt).toHaveBeenCalledWith(proof, output, undefined);
+        expect(journal.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output, undefined, undefined);
+        expect(journal.releaseQuarantinedReceipt).toHaveBeenCalledWith(proof, output, undefined, undefined);
         expect(journal.sendQuarantinedReceipt.mock.invocationCallOrder[0]).toBeLessThan(journal.releaseQuarantinedReceipt.mock.invocationCallOrder[0]);
     });
 
@@ -146,9 +146,30 @@ describe("journaled automatic audio", () => {
         await wrapped.stop({ quarantine: true });
         expect(resolveSchedule).toHaveBeenCalledOnce();
         expect(journal.bindSchedule).not.toHaveBeenCalled();
-        expect(journal.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output, video);
-        expect(journal.stageQuarantinedReceipt).toHaveBeenCalledWith(proof, output, video);
+        expect(journal.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output, video, undefined);
+        expect(journal.stageQuarantinedReceipt).toHaveBeenCalledWith(proof, output, video, undefined);
         expect(journal.releaseQuarantinedReceipt).not.toHaveBeenCalled();
+    });
+
+    it("sends the separate screen share only together with the camera video (OPS-275)", async () => {
+        const proof = { startedAt: 10, endedAt: 20, participants: [{ subject: "user:a", joinedAt: 10, leftAt: 20, authenticated: true as const }] };
+        const video = { sha256: "b".repeat(64), key: "video/x.mp4", bytes: 9 };
+        const screen = { sha256: "c".repeat(64), key: "screen/x.mp4", bytes: 7 };
+        const run = async (withVideo: boolean) => {
+            const { journal, driver } = setup();
+            journal.scheduled = false;
+            const wrapped = new JournaledAudioDriver(driver, () => journal as unknown as AutomaticAudioJournal,
+                () => "egress", () => 0, () => output, async () => proof, async () => undefined, true, true, true,
+                { getTransferredVideo: () => (withVideo ? video : undefined), getTransferredScreen: () => screen, allowStage: true });
+            await wrapped.start(members);
+            await wrapped.stop({ quarantine: true });
+            return journal;
+        };
+        const withVideo = await run(true);
+        expect(withVideo.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output, video, screen);
+        expect(withVideo.stageQuarantinedReceipt).toHaveBeenCalledWith(proof, output, video, screen);
+        const withoutVideo = await run(false);
+        expect(withoutVideo.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output, undefined, undefined);
     });
 
     it("binds a resolved reservation before the intent and releases it (OPS-275)", async () => {
@@ -162,7 +183,7 @@ describe("journaled automatic audio", () => {
         expect(journal.bindSchedule).toHaveBeenCalledWith(schedule);
         expect(journal.bindSchedule.mock.invocationCallOrder[0]).toBeLessThan(journal.intent.mock.invocationCallOrder[0]);
         await wrapped.stop({ quarantine: true });
-        expect(journal.releaseQuarantinedReceipt).toHaveBeenCalledWith(proof, output, undefined);
+        expect(journal.releaseQuarantinedReceipt).toHaveBeenCalledWith(proof, output, undefined, undefined);
         expect(journal.stageQuarantinedReceipt).not.toHaveBeenCalled();
     });
 
@@ -186,8 +207,8 @@ describe("journaled automatic audio", () => {
                 () => "egress", () => 0, () => output, async () => proof, async () => undefined, true, true, true);
             await wrapped.start(members);
             await expect(wrapped.stop({ quarantine: true })).resolves.toBeUndefined();
-            expect(journal.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output, undefined);
-            expect(journal.releaseQuarantinedReceipt).toHaveBeenCalledWith(proof, output, undefined);
+            expect(journal.sendQuarantinedReceipt).toHaveBeenCalledWith(proof, output, undefined, undefined);
+            expect(journal.releaseQuarantinedReceipt).toHaveBeenCalledWith(proof, output, undefined, undefined);
         } finally { quiet.mockRestore(); }
     });
 

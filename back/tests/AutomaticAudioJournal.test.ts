@@ -145,9 +145,16 @@ describe("automatic audio journal", () => {
 
         const schedule = { scheduleId: "12345678-1234-4123-8123-123456789abc", scheduleKey: "c".repeat(64) };
         const scheduled = await run(schedule);
-        await scheduled.journal.releaseQuarantinedReceipt(scheduled.proof, scheduled.output, scheduled.video);
+        const screen = { sha256: "d".repeat(64), key: mediaTargetKey(scheduled.journal.recordingId, "screen"), bytes: 30 };
+        await scheduled.journal.releaseQuarantinedReceipt(scheduled.proof, scheduled.output, scheduled.video, screen);
         expect(requests.at(-1)?.url).toBe("https://mtg.example/v2/workadventure/release");
-        expect(requests.at(-1)?.payload).toMatchObject({ version: 3, ...schedule });
+        expect(requests.at(-1)?.payload).toMatchObject({ version: 3, ...schedule,
+            media: { video: { sha256: "b".repeat(64), bytes: 50, format: "mp4" }, screen: { sha256: "d".repeat(64), bytes: 30, format: "mp4" } } });
+        // The screen share must sit at its own key and only accompanies the camera video.
+        await expect(scheduled.journal.releaseQuarantinedReceipt(scheduled.proof, scheduled.output, scheduled.video,
+            { ...screen, key: mediaTargetKey(scheduled.journal.recordingId, "video") })).rejects.toThrow("audio_receipt_invalid");
+        await expect(scheduled.journal.releaseQuarantinedReceipt(scheduled.proof, scheduled.output, undefined, screen))
+            .rejects.toThrow("audio_receipt_invalid");
     });
 
     it("refuses an invalid reservation or a late binding (OPS-275)", async () => {

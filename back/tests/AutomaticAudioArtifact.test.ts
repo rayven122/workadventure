@@ -29,4 +29,18 @@ describe("completed audio artifact", () => {
         expect(readFinalAudioArtifact(video, "e1", "room", id, true).bytes).toBe(20);
         expect(() => readFinalAudioArtifact(info(), "e1", "room", id, true)).toThrow("audio_egress_not_complete");
     });
+    it("accepts the screen share only as its own video-only file, never in place of the camera video (OPS-275)", () => {
+        const screen = info();
+        if (screen.request.case === "roomComposite") Object.assign(screen.request.value, { audioOnly: false, videoOnly: true });
+        screen.fileResults[0].filename = `quarantine/${id}-screen.mp4`;
+        expect(readFinalAudioArtifact(screen, "e1", "room", id, "screen").sourceKey).toBe(`quarantine/${id}-screen.mp4`);
+        expect(() => readFinalAudioArtifact(screen, "e1", "room", id, true)).toThrow("audio_egress_not_complete");
+        const cameraFile = info();
+        if (cameraFile.request.case === "roomComposite") Object.assign(cameraFile.request.value, { audioOnly: false, videoOnly: true });
+        expect(() => readFinalAudioArtifact(cameraFile, "e1", "room", id, "screen")).toThrow("audio_egress_file_invalid");
+        const withAudio = info();
+        if (withAudio.request.case === "roomComposite") withAudio.request.value.audioOnly = false;
+        withAudio.fileResults[0].filename = `quarantine/${id}-screen.mp4`;
+        expect(() => readFinalAudioArtifact(withAudio, "e1", "room", id, "screen")).toThrow("audio_egress_not_complete");
+    });
 });

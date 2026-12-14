@@ -11,6 +11,10 @@ import type { TransferredAutomaticMedia, TransferredMedia } from "./AutomaticAud
 export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
     private access: RecordingRoomAccess | undefined;
     private egressId: string | undefined;
+    /** OPS-275: the separate screen-share composite; optional and never journaled. */
+    private screenEgressId: string | undefined;
+    private screenSeen = false;
+    private screenAmbiguous = false;
     private started = false;
     private recordingId: string | undefined;
     private finalArtifact: FinalAudioArtifact | undefined;
@@ -31,6 +35,7 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         private readonly transfer?: (
             recordingId: string,
             artifact: FinalAudioArtifact,
+            screen?: FinalAudioArtifact,
         ) => Promise<TransferredAutomaticMedia>,
     ) {}
 
@@ -47,6 +52,9 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         this.finalArtifact = undefined;
         this.transferred = undefined;
         this.video = automaticVideoEnabled();
+        this.screenEgressId = undefined;
+        this.screenSeen = false;
+        this.screenAmbiguous = false;
         const users = participants.map((member) => this.resolveUser(member.spaceUserId, member.subject));
         if (users.length < 2 || users.some((user) => !user || !user.uuid))
             throw new Error("audio_membership_unverified");
@@ -107,12 +115,14 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
             this.egressId = result.egressId;
             if (result.roomName !== getLivekitRoomName(room)) throw new Error("audio_egress_room_mismatch");
             await journal.started(room, result.egressId);
+            if (this.video) await this.startScreen(room, owner, recordingId);
             this.participants = participants.map((participant) => ({ ...participant }));
             this.participantUuids = new Map(verified.map((user) => [user.spaceUserId, user.uuid]));
             this.started = true;
         } catch (error) {
             this.disconnectPublishers(recordingId);
             access.close();
+            await this.stopScreen();
             if (this.egressId) {
                 // If Egress returned an identity but failed our checks, stop it
                 // even though the room and outcome still require reconciliation.
@@ -146,6 +156,17 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         if (!this.membersStillMatch()) {
             throw new Error("audio_membership_unverified");
         }
+        if (this.video && this.screenEgressId) {
+            // Sampled with the heartbeat. More than one share (or an unknown count) makes the
+            // screen recording ambiguous, and the ledger then receives no screen at all.
+            try {
+                const shares = await this.livekit.countRecordingRoomScreenShares(access);
+                if (shares > 0) this.screenSeen = true;
+                if (shares > 1) this.screenAmbiguous = true;
+            } catch {
+                this.screenAmbiguous = true;
+            }
+        }
     }
 
     getFinalArtifact(): FinalAudioArtifact | undefined {
@@ -158,9 +179,14 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         return transferred ? { sha256: transferred.sha256, key: transferred.key, bytes: transferred.bytes } : undefined;
     }
 
-    /** OPS-275: the private camera/screen composite, present only for a video recording. */
+    /** OPS-275: the private camera composite (with audio), present only for a video recording. */
     getTransferredVideo(): TransferredMedia | undefined {
         return this.transferred?.video;
+    }
+
+    /** OPS-275: the private screen-share recording, present only when exactly one share was seen. */
+    getTransferredScreen(): TransferredMedia | undefined {
+        return this.transferred?.screen;
     }
 
     async stop(options: { quarantine: true; onStopped?: () => void }): Promise<void> {
@@ -170,22 +196,26 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         if (!access || !egressId || !recordingId || !this.started) throw new Error("audio_egress_identity_unavailable");
         this.disconnectPublishers(recordingId);
         const room = access.getRoomName();
+        let screenArtifact: FinalAudioArtifact | undefined;
         await access.shutdown(
             async () => {
                 await this.livekit.stopRecording(egressId);
+                const screen = await this.stopScreen();
                 if (!(await this.confirmStopped(egressId, room, 15))) throw new Error("audio_egress_stop_unconfirmed");
                 this.finalArtifact = await this.livekit.getFinalAudioArtifact(egressId, room, recordingId, this.video);
+                screenArtifact = await this.readScreen(screen, room, recordingId);
                 options.onStopped?.();
             },
             (name) => this.livekit.deleteRecordingRoomAndConfirm(name),
         );
         const artifact = this.finalArtifact;
         if (!artifact || !this.transfer) throw new Error("audio_transfer_unavailable");
-        const copied = await this.transfer(recordingId, artifact);
+        const copied = await this.transfer(recordingId, artifact, screenArtifact);
         if (this.video && !copied.video) throw new Error("video_transfer_unavailable");
         this.transferred = copied;
         this.access = undefined;
         this.egressId = undefined;
+        this.screenEgressId = undefined;
         this.recordingId = undefined;
         this.participants = [];
         this.participantUuids.clear();
@@ -211,6 +241,46 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
             }
         }
         this.invited = [];
+    }
+
+    /** A screen composite that fails to start only drops the optional screen recording. */
+    private async startScreen(room: string, owner: SpaceUser, recordingId: string): Promise<void> {
+        try {
+            const screen = await this.livekit.startRecording(room, owner, "", recordingId, "grid", false, true, true);
+            if (!screen.egressId) throw new Error("screen_egress_identity_unavailable");
+            this.screenEgressId = screen.egressId;
+            if (screen.roomName !== getLivekitRoomName(room)) throw new Error("screen_egress_room_mismatch");
+        } catch (error) {
+            this.screenAmbiguous = true;
+            console.error("automatic_screen_unavailable", error);
+        }
+    }
+
+    /** Stop the screen composite if one was started; returns its id for reading the result. */
+    private async stopScreen(): Promise<string | undefined> {
+        const screenEgressId = this.screenEgressId;
+        if (!screenEgressId) return undefined;
+        try {
+            await this.livekit.stopRecording(screenEgressId);
+        } catch {
+            this.screenAmbiguous = true;
+        }
+        return screenEgressId;
+    }
+
+    /** The screen file is kept only when exactly one share was ever sampled and it ended cleanly. */
+    private async readScreen(
+        screenEgressId: string | undefined,
+        room: string,
+        recordingId: string,
+    ): Promise<FinalAudioArtifact | undefined> {
+        if (!screenEgressId || !this.screenSeen || this.screenAmbiguous) return undefined;
+        try {
+            if (!(await this.confirmStopped(screenEgressId, room, 15))) return undefined;
+            return await this.livekit.getFinalAudioArtifact(screenEgressId, room, recordingId, "screen");
+        } catch {
+            return undefined;
+        }
     }
 
     private async confirmParticipants(access: RecordingRoomAccess, remaining: number): Promise<boolean> {

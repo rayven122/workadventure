@@ -3,7 +3,7 @@ import { RecordingWebhookPhase, SpaceUser } from "@workadventure/messages";
 import type { EgressInfo } from "livekit-server-sdk";
 import { EgressStatus } from "livekit-server-sdk";
 import type { LivekitWebhookError } from "../src/Model/Services/LivekitService";
-import { LiveKitService } from "../src/Model/Services/LivekitService";
+import { automaticMediaTemplate, LiveKitService } from "../src/Model/Services/LivekitService";
 import { RecordingRoomAccess } from "../src/Model/RecordingRoomAccess";
 
 function createService(stopEgress = vi.fn(), startRoomCompositeEgress = vi.fn(), receive = vi.fn(), listEgress = vi.fn(), rooms = { deleteRoom: vi.fn(), listRooms: vi.fn() }) {
@@ -213,6 +213,44 @@ describe("LiveKitService", () => {
         const service = createService(vi.fn(), start);
         await expect(service.startRecording("room", SpaceUser.fromPartial({ spaceUserId: "u", uuid: "u" }), "folder", "session", undefined, true)).rejects.toThrow("Failed to start recording");
         expect(start).not.toHaveBeenCalled();
+    });
+
+    it("renders the camera and the screen share with separate Egress pages (OPS-275)", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
+        vi.stubEnv("RAYVEN_AUTO_MEDIA_VIDEO", "true");
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_S3_ENDPOINT", "https://quarantine.invalid");
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_S3_ACCESS_KEY", "test-key");
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_S3_SECRET_KEY", "test-secret");
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_S3_REGION", "test-region");
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_S3_BUCKET", "isolated-bucket");
+        vi.stubEnv("RAYVEN_AUTO_MEDIA_TEMPLATE_URL", "http://127.0.0.1:8088/");
+        const start = vi.fn().mockResolvedValue({ egressId: "e1", roomName: "room" });
+        const service = createService(vi.fn(), start);
+        const user = SpaceUser.fromPartial({ spaceUserId: "u", uuid: "u" });
+        await service.startRecording("room", user, "", "session", "grid", false, true);
+        await service.startRecording("room", user, "", "session", "grid", false, true, true);
+        const [, cameraOutputs, camera] = start.mock.calls[0];
+        const [, screenOutputs, screen] = start.mock.calls[1];
+        expect(camera).toMatchObject({ layout: "grid", customBaseUrl: "http://127.0.0.1:8088/camera.html" });
+        expect(camera.videoOnly).toBeUndefined();
+        expect(cameraOutputs.file.filepath).toBe("quarantine/session");
+        expect(screen).toMatchObject({ customBaseUrl: "http://127.0.0.1:8088/screen.html", videoOnly: true });
+        expect(screenOutputs.file.filepath).toBe("quarantine/session-screen");
+        expect(screenOutputs.images).toBeUndefined();
+
+        vi.stubEnv("RAYVEN_AUTO_MEDIA_TEMPLATE_URL", "");
+        await expect(service.startRecording("room", user, "", "session", "grid", false, true)).rejects.toThrow("Failed to start recording");
+        await expect(service.startRecording("room", user, "", "session", "grid", false, false, true)).rejects.toThrow("Failed to start recording");
+        expect(start).toHaveBeenCalledTimes(2);
+    });
+
+    it("accepts only a plain directory URL for the Egress pages (OPS-275)", () => {
+        vi.stubEnv("RAYVEN_AUTO_MEDIA_TEMPLATE_URL", "http://127.0.0.1:8088/pages/");
+        expect(automaticMediaTemplate("screen")).toBe("http://127.0.0.1:8088/pages/screen.html");
+        for (const value of ["http://127.0.0.1:8088/pages", "ftp://host/", "http://u:p@host/", "http://host/?x=1", "not a url"]) {
+            vi.stubEnv("RAYVEN_AUTO_MEDIA_TEMPLATE_URL", value);
+            expect(automaticMediaTemplate("camera")).toBeUndefined();
+        }
     });
 
     it("keeps manual video recording unchanged when automatic audio is enabled", async () => {

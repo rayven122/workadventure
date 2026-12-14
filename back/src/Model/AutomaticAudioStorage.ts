@@ -23,7 +23,9 @@ function endpoint(value: string | undefined, requireTls: boolean): string | unde
 /** Invalid or missing dedicated secrets leave automatic recording disabled. */
 export function createAutomaticAudioTransfer(
     env: NodeJS.ProcessEnv,
-): ((id: string, artifact: FinalAudioArtifact) => Promise<TransferredAutomaticMedia>) | undefined {
+):
+    | ((id: string, artifact: FinalAudioArtifact, screen?: FinalAudioArtifact) => Promise<TransferredAutomaticMedia>)
+    | undefined {
     const sourceEndpoint = endpoint(env.RAYVEN_AUTO_AUDIO_S3_ENDPOINT, false);
     const destinationEndpoint = endpoint(env.RAYVEN_AUTO_AUDIO_R2_ENDPOINT, true);
     const sourceBucket = env.RAYVEN_AUTO_AUDIO_S3_BUCKET;
@@ -60,7 +62,7 @@ export function createAutomaticAudioTransfer(
         forcePathStyle: true,
         credentials: { accessKeyId: destinationAccess, secretAccessKey: destinationSecret },
     });
-    return (recordingId, artifact) =>
+    return (recordingId, artifact, screen) =>
         transferAutomaticAudio({
             source,
             destination,
@@ -69,5 +71,6 @@ export function createAutomaticAudioTransfer(
             recordingId,
             artifact,
             video: env.RAYVEN_AUTO_AUDIO_ONLY === "true" && env.RAYVEN_AUTO_MEDIA_VIDEO === "true",
+            ...(screen ? { screen } : {}),
         });
 }

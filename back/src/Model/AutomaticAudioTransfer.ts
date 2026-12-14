@@ -10,7 +10,7 @@ import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, type S3Client } 
 import { audioTargetKey, mediaTargetKey, type FinalAudioArtifact } from "./AutomaticAudioArtifact";
 
 export type TransferredMedia = { sha256: string; key: string; bytes: number };
-export type TransferredAutomaticMedia = TransferredMedia & { video?: TransferredMedia };
+export type TransferredAutomaticMedia = TransferredMedia & { video?: TransferredMedia; screen?: TransferredMedia };
 
 async function sha256Of(path: string): Promise<Buffer> {
     const digest = createHash("sha256");
@@ -68,6 +68,27 @@ export function encodeAutomaticAudio(input: string, output: string): Promise<voi
     });
 }
 
+/** Stream one completed quarantine object to a private temporary file, checking its exact size. */
+async function download(source: S3Client, bucket: string, artifact: FinalAudioArtifact, path: string): Promise<number> {
+    const input = await source.send(new GetObjectCommand({ Bucket: bucket, Key: artifact.sourceKey }));
+    if (
+        !(input.Body instanceof Readable) ||
+        (input.ContentLength !== undefined && input.ContentLength !== artifact.bytes)
+    )
+        throw new Error("audio_source_invalid");
+    let bytes = 0;
+    const meter = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+            bytes += chunk.length;
+            if (bytes > artifact.bytes) return callback(new Error("audio_source_size_mismatch"));
+            callback(null, chunk);
+        },
+    });
+    await pipeline(input.Body, meter, createWriteStream(path, { flags: "wx", mode: 0o600 }));
+    if (bytes !== artifact.bytes) throw new Error("audio_source_size_mismatch");
+    return bytes;
+}
+
 /** Convert completed quarantine bytes to AAC in the private ledger bucket. This does not
  * attest membership, issue receipts, or grant access to the output. */
 export async function transferAutomaticAudio(options: {
@@ -80,6 +101,8 @@ export async function transferAutomaticAudio(options: {
     encode?: (input: string, output: string) => Promise<void>;
     /** OPS-275: also copy the source MP4 as the private video object. */
     video?: boolean;
+    /** OPS-275: the separate screen-share MP4, copied only with a video recording. */
+    screen?: FinalAudioArtifact;
 }): Promise<TransferredAutomaticMedia> {
     const { source, destination, sourceBucket, destinationBucket, recordingId, artifact } = options;
     if (
@@ -90,7 +113,13 @@ export async function transferAutomaticAudio(options: {
         artifact.bytes <= 0 ||
         // A single R2 PUT is limited to 5 GiB; a longer video stays in quarantine.
         artifact.bytes > (options.video ? 4.5 : 2) * 1024 ** 3 ||
-        ![`quarantine/${recordingId}.mp4`, `quarantine/${recordingId}.m4a`].includes(artifact.sourceKey)
+        ![`quarantine/${recordingId}.mp4`, `quarantine/${recordingId}.m4a`].includes(artifact.sourceKey) ||
+        (options.screen &&
+            (!options.video ||
+                options.screen.sourceKey !== `quarantine/${recordingId}-screen.mp4` ||
+                !Number.isSafeInteger(options.screen.bytes) ||
+                options.screen.bytes <= 0 ||
+                options.screen.bytes > 4.5 * 1024 ** 3))
     ) {
         throw new Error("audio_transfer_config_invalid");
     }
@@ -99,22 +128,7 @@ export async function transferAutomaticAudio(options: {
     const path = join(directory, "source.mp4");
     const encodedPath = join(directory, "audio.m4a");
     try {
-        const input = await source.send(new GetObjectCommand({ Bucket: sourceBucket, Key: artifact.sourceKey }));
-        if (
-            !(input.Body instanceof Readable) ||
-            (input.ContentLength !== undefined && input.ContentLength !== artifact.bytes)
-        )
-            throw new Error("audio_source_invalid");
-        let bytes = 0;
-        const meter = new Transform({
-            transform(chunk: Buffer, _encoding, callback) {
-                bytes += chunk.length;
-                if (bytes > artifact.bytes) return callback(new Error("audio_source_size_mismatch"));
-                callback(null, chunk);
-            },
-        });
-        await pipeline(input.Body, meter, createWriteStream(path, { flags: "wx", mode: 0o600 }));
-        if (bytes !== artifact.bytes) throw new Error("audio_source_size_mismatch");
+        const bytes = await download(source, sourceBucket, artifact, path);
         await (options.encode ?? encodeAutomaticAudio)(path, encodedPath);
         const encodedBytes = (await stat(encodedPath)).size;
         if (!Number.isSafeInteger(encodedBytes) || encodedBytes <= 0 || encodedBytes > 2 * 1024 ** 3)
@@ -131,7 +145,18 @@ export async function transferAutomaticAudio(options: {
             bytes,
             "video/mp4",
         );
-        return { ...audio, video };
+        if (!options.screen) return { ...audio, video };
+        const screenPath = join(directory, "screen.mp4");
+        const screenBytes = await download(source, sourceBucket, options.screen, screenPath);
+        const screen = await putImmutable(
+            destination,
+            destinationBucket,
+            mediaTargetKey(recordingId, "screen"),
+            screenPath,
+            screenBytes,
+            "video/mp4",
+        );
+        return { ...audio, video, screen };
     } finally {
         await rm(directory, { recursive: true, force: true });
     }

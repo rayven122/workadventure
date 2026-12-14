@@ -169,6 +169,8 @@ export class AutomaticAudioRecovery {
             candidate.request.case === "roomComposite" &&
             // OPS-275: a video recording uses the same dedicated room, without audioOnly.
             (candidate.request.value.audioOnly || process.env.RAYVEN_AUTO_MEDIA_VIDEO === "true") &&
+            // The optional screen-share composite is never journaled; deleting the room ends it.
+            !candidate.request.value.videoOnly &&
             (active.has(candidate.status) || terminal.has(candidate.status)),
         );
     }

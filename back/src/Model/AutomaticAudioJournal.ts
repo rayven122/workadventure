@@ -8,6 +8,12 @@ type JournalState = "new" | "recording" | "dirty" | "closed" | "failed";
 /** OPS-275: the ledger reservation a recording was matched to, from server-held map data only. */
 export type RecordingSchedule = { scheduleId: string; scheduleKey: string };
 type MediaOutput = { sha256: string; key: string; bytes: number };
+
+function validMedia(media: MediaOutput, key: string): boolean {
+    return (
+        media.key === key && /^[a-f0-9]{64}$/.test(media.sha256) && Number.isSafeInteger(media.bytes) && media.bytes > 0
+    );
+}
 export type QuarantinedAudioProof = {
     startedAt: number;
     endedAt: number;
@@ -193,10 +199,11 @@ export class AutomaticAudioJournal {
         proof: QuarantinedAudioProof,
         output: MediaOutput,
         video?: MediaOutput,
+        screen?: MediaOutput,
     ): Promise<void> {
         const response = await this.submit(
             "/v2/workadventure/receipts",
-            await this.createReceipt(proof, output, video),
+            await this.createReceipt(proof, output, video, screen),
         );
         if (response.status !== 202) throw new Error("audio_receipt_unconfirmed");
         const ack: unknown = await response.json();
@@ -212,8 +219,12 @@ export class AutomaticAudioJournal {
         proof: QuarantinedAudioProof,
         output: MediaOutput,
         video?: MediaOutput,
+        screen?: MediaOutput,
     ): Promise<void> {
-        const response = await this.submit("/v2/workadventure/stage", await this.createReceipt(proof, output, video));
+        const response = await this.submit(
+            "/v2/workadventure/stage",
+            await this.createReceipt(proof, output, video, screen),
+        );
         if (response.status !== 202) throw new Error("audio_stage_unconfirmed");
         const ack: unknown = await response.json();
         if (!ack || typeof ack !== "object" || !("status" in ack) || ack.status !== "staged")
@@ -229,9 +240,13 @@ export class AutomaticAudioJournal {
         proof: QuarantinedAudioProof,
         output: MediaOutput,
         video?: MediaOutput,
+        screen?: MediaOutput,
     ): Promise<void> {
         if (!this.schedule) throw new Error("audio_release_unscheduled");
-        const response = await this.submit("/v2/workadventure/release", await this.createReceipt(proof, output, video));
+        const response = await this.submit(
+            "/v2/workadventure/release",
+            await this.createReceipt(proof, output, video, screen),
+        );
         if (!response.ok) throw new Error("audio_release_unconfirmed");
         const ack: unknown = await response.json();
         if (!ack || typeof ack !== "object" || !("status" in ack) || ack.status !== "released")
@@ -261,6 +276,7 @@ export class AutomaticAudioJournal {
         proof: QuarantinedAudioProof,
         output: MediaOutput,
         video?: MediaOutput,
+        screen?: MediaOutput,
     ): Promise<string> {
         const at = this.now();
         if (
@@ -272,11 +288,9 @@ export class AutomaticAudioJournal {
             !/^[a-f0-9]{64}$/.test(output.sha256) ||
             !Number.isSafeInteger(output.bytes) ||
             output.bytes <= 0 ||
-            (video &&
-                (video.key !== mediaTargetKey(this.recordingId, "video") ||
-                    !/^[a-f0-9]{64}$/.test(video.sha256) ||
-                    !Number.isSafeInteger(video.bytes) ||
-                    video.bytes <= 0)) ||
+            (video && !validMedia(video, mediaTargetKey(this.recordingId, "video"))) ||
+            // OPS-275: the screen share is a separate object and only accompanies a video recording.
+            (screen && (!video || !validMedia(screen, mediaTargetKey(this.recordingId, "screen")))) ||
             !Number.isSafeInteger(proof.startedAt) ||
             !Number.isSafeInteger(proof.endedAt) ||
             proof.startedAt <= 0 ||
@@ -312,6 +326,7 @@ export class AutomaticAudioJournal {
             media: {
                 audio: { sha256: output.sha256, bytes: output.bytes },
                 ...(video ? { video: { sha256: video.sha256, bytes: video.bytes, format: "mp4" } } : {}),
+                ...(screen ? { screen: { sha256: screen.sha256, bytes: screen.bytes, format: "mp4" } } : {}),
             },
         })
             .setProtectedHeader({ alg: "HS256" })

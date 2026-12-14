@@ -36,7 +36,7 @@ import { AutomaticAudioLifecycle } from "./AutomaticAudioLifecycle";
 import { AutomaticAudioJournal, type RecordingSchedule } from "./AutomaticAudioJournal";
 import { RecordingMembershipHistory } from "./RecordingMembershipHistory";
 import { JournaledAudioDriver } from "./JournaledAudioDriver";
-import { LiveKitService } from "./Services/LivekitService";
+import { automaticMediaTemplate, automaticVideoEnabled, LiveKitService } from "./Services/LivekitService";
 
 const debug = Debug("space");
 
@@ -92,7 +92,9 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             (isScheduledRecording || process.env.RAYVEN_AUTO_AUDIO_UNSCHEDULED_ENABLED === "true") &&
             isVerifiedBubble &&
             Boolean(journalUrl && journalKey && journalClientId && journalClientSecret) &&
-            Boolean(LIVEKIT_HOST && LIVEKIT_API_KEY && LIVEKIT_API_SECRET && PLAY_URL && frontendUrl && transfer);
+            Boolean(LIVEKIT_HOST && LIVEKIT_API_KEY && LIVEKIT_API_SECRET && PLAY_URL && frontendUrl && transfer) &&
+            // OPS-275: a video recording needs the Egress pages for the camera and screen composites.
+            (!automaticVideoEnabled() || Boolean(automaticMediaTemplate("camera")));
         this.communicationManager = new CommunicationManager(
             this,
             enabled
@@ -237,6 +239,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                                       process.env.RAYVEN_AUTO_AUDIO_RELEASE_ENABLED === "true",
                                       {
                                           getTransferredVideo: () => driver.getTransferredVideo(),
+                                          getTransferredScreen: () => driver.getTransferredScreen(),
                                           resolveSchedule: resolveRecordingSchedule,
                                           allowStage: process.env.RAYVEN_AUTO_AUDIO_RECEIPT_ENABLED === "true",
                                       },

@@ -74,6 +74,28 @@ export class LivekitWebhookError extends Error {
 }
 
 /** OPS-275: camera and screen share are recorded only when this is explicitly enabled. */
+/**
+ * OPS-275: the Egress page for one automatic media kind. RAYVEN_AUTO_MEDIA_TEMPLATE_URL is the
+ * directory that holds camera.html and screen.html (served next to Egress, never to browsers).
+ */
+export function automaticMediaTemplate(kind: "camera" | "screen"): string | undefined {
+    try {
+        const base = new URL(process.env.RAYVEN_AUTO_MEDIA_TEMPLATE_URL ?? "");
+        if (
+            !["http:", "https:"].includes(base.protocol) ||
+            base.username ||
+            base.password ||
+            base.search ||
+            base.hash ||
+            !base.pathname.endsWith("/")
+        )
+            return undefined;
+        return new URL(`${kind}.html`, base).toString();
+    } catch {
+        return undefined;
+    }
+}
+
 export function automaticVideoEnabled(): boolean {
     return process.env.RAYVEN_AUTO_AUDIO_ONLY === "true" && process.env.RAYVEN_AUTO_MEDIA_VIDEO === "true";
 }
@@ -174,6 +196,16 @@ export class LiveKitService {
         return access.issueToken(authenticatedUser, (roomName, user) => this.generateToken(roomName, user, true));
     }
 
+    /** OPS-275: how many screen shares are published in the recording room right now. */
+    async countRecordingRoomScreenShares(access: RecordingRoomAccess): Promise<number> {
+        const participants = await this.roomServiceClient.listParticipants(getLivekitRoomName(access.getRoomName()));
+        return participants.reduce(
+            (count, participant) =>
+                count + participant.tracks.filter((track) => track.source === TrackSource.SCREEN_SHARE).length,
+            0,
+        );
+    }
+
     /** Point-in-time verification only; this is not complete membership history. */
     async confirmRecordingRoomParticipants(access: RecordingRoomAccess): Promise<void> {
         await access.confirmInitialParticipants(async (name) => {
@@ -224,6 +256,8 @@ export class LiveKitService {
         layout = "grid",
         audioOnly = false,
         automaticVideo = false,
+        /** OPS-275: record only the screen share, as a separate video-only composite. */
+        screen = false,
     ): Promise<RecordingStartInfo> {
         try {
             const livekitRoomName = getLivekitRoomName(roomName);
@@ -235,6 +269,11 @@ export class LiveKitService {
             if (audioOnly && process.env.RAYVEN_AUTO_AUDIO_ONLY !== "true") throw new Error("audio_only_not_enabled");
             if (automaticVideo && (audioOnly || !automaticVideoEnabled()))
                 throw new Error("automatic_video_not_enabled");
+            if (screen && !automaticVideo) throw new Error("automatic_video_not_enabled");
+            // OPS-275: the camera composite (with audio) and the screen share are rendered by separate
+            // pages so that each private MP4 contains only what the ledger expects.
+            const template = automaticVideo ? automaticMediaTemplate(screen ? "screen" : "camera") : undefined;
+            if (automaticVideo && !template) throw new Error("automatic_video_template_unavailable");
             // Automatic recordings (audio only, or OPS-275 video) always use quarantine storage.
             const automatic = audioOnly || automaticVideo;
             // Automatic audio is quarantined in a dedicated bucket, inaccessible
@@ -254,7 +293,7 @@ export class LiveKitService {
             const timestamp = new Date().toISOString().slice(0, 19);
 
             const videoFilepath = automatic
-                ? `quarantine/${recordingSessionId}`
+                ? `quarantine/${recordingSessionId}${screen ? "-screen" : ""}`
                 : `${folderName}/recording-${timestamp}`;
             const thumbnailFilepath = `${folderName}/thumbnail-${timestamp}`;
 
@@ -298,6 +337,8 @@ export class LiveKitService {
 
             const result = await this.egressClient.startRoomCompositeEgress(livekitRoomName, outputs, {
                 ...(audioOnly ? { audioOnly: true } : { layout }),
+                ...(template ? { customBaseUrl: template } : {}),
+                ...(screen ? { videoOnly: true } : {}),
                 webhooks: [new WebhookConfig({ url: webhookUrl.toString(), signingKey: this.livekitApiKey })],
             });
 
@@ -324,7 +365,7 @@ export class LiveKitService {
         egressId: string,
         roomName: string,
         recordingId: string,
-        video = false,
+        video: boolean | "screen" = false,
     ): Promise<FinalAudioArtifact> {
         const entries = await this.egressClient.listEgress({ egressId });
         if (entries.length !== 1 || !entries[0]) throw new Error("audio_egress_not_complete");
