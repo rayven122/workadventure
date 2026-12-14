@@ -1,0 +1,64 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+    matchScheduledWorkAdventureRoom,
+    WorkAdventureScheduleClient,
+    workAdventureScheduleKey,
+} from "../src/Model/WorkAdventureSchedule";
+
+const location = {
+    mapUrl: "https://office.rayven.cloud/~/rayven-office/rayven-office.wam",
+    entry: "start",
+    moveTo: "345,196",
+};
+
+describe("WorkAdventure scheduled recording", () => {
+    it("uses the ledger's exact normalized schedule-key input", () => {
+        expect(workAdventureScheduleKey(location)).toMatch(/^[a-f0-9]{64}$/);
+        expect(workAdventureScheduleKey({ ...location, entry: undefined })).not.toBe(workAdventureScheduleKey(location));
+        expect(() => workAdventureScheduleKey({ ...location, mapUrl: `${location.mapUrl}#start` })).toThrow(
+            "workadventure_schedule_map_invalid",
+        );
+    });
+
+    it("starts only for one exact active reservation", () => {
+        const schedule = {
+            scheduleId: "12345678-1234-4123-8123-123456789abc",
+            entry: "start",
+            moveTo: "345,196",
+            startsAt: 100,
+            endsAt: 200,
+        };
+        expect(matchScheduledWorkAdventureRoom([schedule], location, 150)).toEqual(schedule);
+        expect(matchScheduledWorkAdventureRoom([schedule], { ...location, moveTo: "346,196" }, 150)).toBeUndefined();
+        expect(matchScheduledWorkAdventureRoom([schedule, schedule], location, 150)).toBeUndefined();
+        expect(matchScheduledWorkAdventureRoom([schedule], location, 201)).toBeUndefined();
+    });
+
+    it("sends only the canonical map URL and rejects malformed schedule responses", async () => {
+        const request = vi.fn<typeof fetch>((url, init) => {
+            const requestedUrl = url instanceof URL ? url.toString() : url instanceof Request ? url.url : url;
+            expect(requestedUrl).toBe(
+                "https://meetings.rayven.cloud/v2/workadventure/schedules?map=https%3A%2F%2Foffice.rayven.cloud%2F%7E%2Frayven-office%2Frayven-office.wam",
+            );
+            expect(init?.headers).toEqual({ authorization: "Bearer test-key-with-at-least-thirty-two-bytes" });
+            return Promise.resolve(Response.json({
+                items: [
+                    {
+                        scheduleId: "12345678-1234-4123-8123-123456789abc",
+                        entry: "start",
+                        moveTo: "345,196",
+                        startsAt: "2026-12-14T00:00:00.000Z",
+                        endsAt: "2026-12-14T01:00:00.000Z",
+                    },
+                ],
+            }));
+        });
+        const client = new WorkAdventureScheduleClient(
+            "https://meetings.rayven.cloud/",
+            "test-key-with-at-least-thirty-two-bytes",
+            request,
+        );
+        await expect(client.list(location.mapUrl)).resolves.toMatchObject([{ entry: "start", moveTo: "345,196" }]);
+        await expect(client.list(`${location.mapUrl}#start`)).rejects.toThrow("workadventure_schedule_map_invalid");
+    });
+});
