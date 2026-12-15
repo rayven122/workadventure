@@ -69,6 +69,7 @@ import type { Movable } from "@workadventure/shared-utils";
 import { GameRoom } from "../Model/GameRoom";
 import type { UserSocket } from "../Model/User";
 import { User } from "../Model/User";
+import { proximityGroupSpaceName } from "../Model/ProximitySpaceName";
 import { ProtobufUtils } from "../Model/Websocket/ProtobufUtils";
 import { Group } from "../Model/Group";
 import { GROUP_RADIUS, MINIMUM_DISTANCE } from "../Enum/EnvironmentVariable";
@@ -1448,6 +1449,9 @@ export class SocketManager {
                 throw new Error("Unrecognized filter type when joining space");
             }
             const schedule = await this.resolveRecordingSchedule(joinSpaceMessage);
+            // OPS-316: the pusher sends "<world>.<group space name>"; a bubble is keyed without the prefix.
+            const groupSpaceName = proximityGroupSpaceName(joinSpaceMessage.spaceName, joinSpaceMessage.world);
+            const isBubble = groupSpaceName !== undefined && this.proximityGroups.has(groupSpaceName);
             space = new Space(
                 joinSpaceMessage.spaceName,
                 joinSpaceMessage.filterType,
@@ -1456,11 +1460,13 @@ export class SocketManager {
                 joinSpaceMessage.world,
                 undefined,
                 (uuid) =>
-                    this.proximityGroups
-                        .get(joinSpaceMessage.spaceName)
-                        ?.getUsers()
-                        .some((member) => member.uuid === uuid && member.isLogged && !member.disconnected) ?? false,
-                this.proximityGroups.has(joinSpaceMessage.spaceName),
+                    (groupSpaceName !== undefined &&
+                        this.proximityGroups
+                            .get(groupSpaceName)
+                            ?.getUsers()
+                            .some((member) => member.uuid === uuid && member.isLogged && !member.disconnected)) ??
+                    false,
+                isBubble,
                 Boolean(schedule),
                 // Re-resolved when each recording starts: a space can outlive or predate a reservation.
                 () => this.resolveRecordingSchedule(joinSpaceMessage),
