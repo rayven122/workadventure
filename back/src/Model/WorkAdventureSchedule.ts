@@ -96,7 +96,7 @@ function positionIsInsideArea(moveTo: string, area: TrustedWorkAdventureArea): b
     );
 }
 
-function isTheLivekitAreaForSpace(area: TrustedWorkAdventureArea, roomUrl: string, spaceName: string): boolean {
+export function isTheLivekitAreaForSpace(area: TrustedWorkAdventureArea, roomUrl: string, spaceName: string): boolean {
     return area.properties.some((property) => {
         if (property.type !== "livekitRoomProperty") return false;
         const roomId = property.roomName?.trim() || property.id;

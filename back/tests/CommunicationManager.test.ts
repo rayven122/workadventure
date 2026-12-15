@@ -263,6 +263,32 @@ describe("CommunicationManager", () => {
             await manager.handleUserDeleted(second);
             await vi.waitFor(() => expect(driver.stop).toHaveBeenCalledWith({ quarantine: true }));
         });
+        it("reports why a space is not recorded, once per reason", async () => {
+            const reportSkip = vi.fn();
+            const subjects = new Map([["user_1", "user:a"]]);
+            const manager = new CommunicationManager(createSpace(), {
+                userRegistry: new UserRegistry(),
+                lifecycleManager: createLifecycleManager(createState(CommunicationType.WEBRTC)),
+                policy: createPolicy(false),
+                automaticAudio: {
+                    lifecycle: new AutomaticAudioLifecycle({
+                        start: vi.fn().mockRejectedValue(new Error("egress_failed")),
+                        stop: vi.fn().mockResolvedValue(undefined),
+                    }),
+                    authenticatedSubject: (id) => subjects.get(id),
+                    reportSkip,
+                },
+            });
+            await manager.handleUserAdded(createSpaceUser("user_1"));
+            expect(reportSkip).toHaveBeenCalledWith("single_participant");
+            await manager.handleUserAdded(createSpaceUser("guest"));
+            expect(reportSkip).toHaveBeenCalledWith("unverified_participant");
+            subjects.set("guest", "user:b");
+            manager.handleAutomaticIdentityChanged();
+            await vi.waitFor(() => expect(reportSkip).toHaveBeenCalledWith("start_failed"));
+            manager.handleAutomaticIdentityChanged();
+            await vi.waitFor(() => expect(reportSkip).toHaveBeenCalledWith("previous_failure"));
+        });
         it("observes authenticated join and leave snapshots for quarantined recordings", async () => {
             const observeMembers = vi.fn();
             const manager = new CommunicationManager(createSpace(), {

@@ -7,6 +7,14 @@ import { LocalUrlError } from "./LocalUrlError";
 import { WAMFileFormat } from "./types";
 import { wamFileMigration } from "./Migrations/WamFileMigration";
 
+function sameOrigin(a: string, b: string): boolean {
+    try {
+        return new URL(a).origin === new URL(b).origin;
+    } catch {
+        return false;
+    }
+}
+
 class MapFetcher {
     async getMapUrl(
         mapUrl: string | undefined,
@@ -56,9 +64,19 @@ class MapFetcher {
         stripPrefix: string | undefined = undefined,
     ): Promise<ITiledMap> {
         const url = await this.getMapUrl(mapUrl, wamUrl, internalMapStorageUrl, stripPrefix);
+        // A map stored next to its WAM lives in the map-storage: read it through the internal URL, exactly like the
+        // WAM itself. The public URL can sit behind an access proxy (e.g. Cloudflare Access) that answers with a login
+        // page, which the servers cannot pass. Maps hosted elsewhere keep the public fetch below.
+        const fromMapStorage = internalMapStorageUrl !== undefined && wamUrl !== undefined && sameOrigin(url, wamUrl);
         // Before trying to make the query, let's verify the map is actually on the open internet (and not a local test map)
 
-        const res = await this.fetchFile(url, canLoadLocalUrl, storeVariableForLocalMaps);
+        const res = await this.fetchFile(
+            url,
+            canLoadLocalUrl,
+            storeVariableForLocalMaps,
+            fromMapStorage ? internalMapStorageUrl : undefined,
+            fromMapStorage ? stripPrefix : undefined,
+        );
 
         const parseResult = ITiledMap.safeParse(res.data);
         if (!parseResult.success) {

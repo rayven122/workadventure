@@ -70,6 +70,7 @@ import { GameRoom } from "../Model/GameRoom";
 import type { UserSocket } from "../Model/User";
 import { User } from "../Model/User";
 import { proximityGroupSpaceName } from "../Model/ProximitySpaceName";
+import { findMeetingRoomArea, isVerifiedMeetingRoomMember } from "../Model/MeetingRoomArea";
 import { ProtobufUtils } from "../Model/Websocket/ProtobufUtils";
 import { Group } from "../Model/Group";
 import { GROUP_RADIUS, MINIMUM_DISTANCE } from "../Enum/EnvironmentVariable";
@@ -80,6 +81,7 @@ import type { Admin } from "../Model/Admin";
 import { Space } from "../Model/Space";
 import {
     resolveScheduledWorkAdventureRoom,
+    type TrustedWorkAdventureArea,
     workAdventureScheduleKey,
     WorkAdventureScheduleClient,
 } from "../Model/WorkAdventureSchedule";
@@ -1450,8 +1452,30 @@ export class SocketManager {
             }
             const schedule = await this.resolveRecordingSchedule(joinSpaceMessage);
             // OPS-316: the pusher sends "<world>.<group space name>"; a bubble is keyed without the prefix.
-            const groupSpaceName = proximityGroupSpaceName(joinSpaceMessage.spaceName, joinSpaceMessage.world);
-            const isBubble = groupSpaceName !== undefined && this.proximityGroups.has(groupSpaceName);
+            const localSpaceName = proximityGroupSpaceName(joinSpaceMessage.spaceName, joinSpaceMessage.world);
+            const isBubble = localSpaceName !== undefined && this.proximityGroups.has(localSpaceName);
+            // A meeting-room area is proven only from the server-held WAM of the joining room.
+            const meetingRoom = isBubble ? undefined : this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName);
+            const isMeetingRoom = meetingRoom?.area !== undefined;
+            const isVerifiedMember = (uuid: string): boolean => {
+                if (isBubble) {
+                    return (
+                        (localSpaceName !== undefined &&
+                            this.proximityGroups
+                                .get(localSpaceName)
+                                ?.getUsers()
+                                .some((member) => member.uuid === uuid && member.isLogged && !member.disconnected)) ??
+                        false
+                    );
+                }
+                if (!isMeetingRoom) return false;
+                // Re-read the room and its map each time: the area can be edited or the room unloaded.
+                const current = this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName);
+                return (
+                    current?.room !== undefined &&
+                    isVerifiedMeetingRoomMember(current.room.getUsersByUuid(uuid), current.area)
+                );
+            };
             space = new Space(
                 joinSpaceMessage.spaceName,
                 joinSpaceMessage.filterType,
@@ -1459,17 +1483,12 @@ export class SocketManager {
                 joinSpaceMessage.propertiesToSync,
                 joinSpaceMessage.world,
                 undefined,
-                (uuid) =>
-                    (groupSpaceName !== undefined &&
-                        this.proximityGroups
-                            .get(groupSpaceName)
-                            ?.getUsers()
-                            .some((member) => member.uuid === uuid && member.isLogged && !member.disconnected)) ??
-                    false,
-                isBubble,
+                isVerifiedMember,
+                isBubble ? "bubble" : isMeetingRoom ? "meeting_room" : undefined,
                 Boolean(schedule),
                 // Re-resolved when each recording starts: a space can outlive or predate a reservation.
                 () => this.resolveRecordingSchedule(joinSpaceMessage),
+                !isBubble && meetingRoom?.mapUnavailable === true,
             );
             this.spaces.set(joinSpaceMessage.spaceName, space);
             clientEventsEmitter.newSpaceSubject.next(space);
@@ -1486,6 +1505,22 @@ export class SocketManager {
             pusher.unwatchSpace(space.name);
             throw e;
         }
+    }
+
+    /**
+     * The room and the single LiveKit meeting-room area of its WAM that is this space.
+     * `mapUnavailable` is set when the room is loaded but its WAM is not.
+     */
+    private meetingRoomOf(
+        roomUrl: string | undefined,
+        localSpaceName: string | undefined,
+    ): { room?: GameRoom; area?: TrustedWorkAdventureArea; mapUnavailable: boolean } | undefined {
+        if (!roomUrl || !localSpaceName) return undefined;
+        const room = this.resolvedRooms.get(roomUrl);
+        if (!room) return undefined;
+        const wam = room.getWam();
+        if (!wam) return { room, mapUnavailable: true };
+        return { room, area: findMeetingRoomArea(wam.areas, room.roomUrl, localSpaceName), mapUnavailable: false };
     }
 
     /**
@@ -1511,7 +1546,8 @@ export class SocketManager {
                 wam.areas,
                 room.roomUrl,
                 room.mapUrl,
-                joinSpaceMessage.spaceName,
+                // The LiveKit area's slug has no "<world>." prefix, unlike the space name from the pusher.
+                proximityGroupSpaceName(joinSpaceMessage.spaceName, joinSpaceMessage.world) ?? "",
                 Math.floor(Date.now() / 1000),
             );
             return resolved
