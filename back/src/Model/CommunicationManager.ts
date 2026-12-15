@@ -26,6 +26,7 @@ import type { ITransitionOrchestrator, TransitionContext } from "./Interfaces/IT
 import type { IStateLifecycleManager } from "./Interfaces/IStateLifecycleManager";
 import type { ICommunicationStrategy, IRecordableStrategy } from "./Interfaces/ICommunicationStrategy";
 import type { AutomaticAudioLifecycle } from "./AutomaticAudioLifecycle";
+import type { RecordingSkipReason } from "./RecordingSkipLog";
 
 /**
  * Factory interface for creating the initial communication state.
@@ -76,6 +77,8 @@ export interface CommunicationManagerDependencies {
         authenticatedSubject(spaceUserId: string): string | undefined;
         authenticatedEmail?(spaceUserId: string): string | undefined;
         observeMembers?(members: readonly { spaceUserId: string; subject: string; email?: string }[]): void;
+        /** Logs, once per reason, why this space is not being recorded (codes only). */
+        reportSkip?(reason: RecordingSkipReason): void;
     };
     automaticAudioFactory?: (
         recordings: IRecordingManager,
@@ -200,10 +203,16 @@ export class CommunicationManager implements ICommunicationManager {
                 console.error("automatic_audio_shadow_history_unproven");
             }
         }
+        if (members.some((member) => !member.subject)) automatic.reportSkip?.("unverified_participant");
+        else if (members.length === 1) automatic.reportSkip?.("single_participant");
         // Recording errors never prevent the conversation itself. The lifecycle
         // retains failed/ambiguous state and will not issue another start.
-        automatic.lifecycle.reconcile(members).catch(() => {
+        automatic.lifecycle.reconcile(members).catch((error: unknown) => {
             console.error("automatic_audio_reconcile_failed");
+            const code = error instanceof Error ? error.message : "";
+            if (code === "audio_lifecycle_closed" || code === "audio_membership_unverified") return;
+            if (code === "audio_lifecycle_unresolved") automatic.reportSkip?.("previous_failure");
+            else automatic.reportSkip?.(automatic.lifecycle.failedAt === "stop" ? "stop_failed" : "start_failed");
         });
     }
 

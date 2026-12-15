@@ -40,10 +40,16 @@ export class AutomaticAudioLifecycle {
     private activeKey: string | undefined;
     private pending = Promise.resolve();
     private failed = false;
+    /** Which driver call put this lifecycle into the failed state (for reason codes only). */
+    private failure: "start" | "stop" | undefined;
     private closed = false;
     private closing: Promise<void> | undefined;
 
     constructor(private readonly driver: AudioLifecycleDriver) {}
+
+    get failedAt(): "start" | "stop" | undefined {
+        return this.failure;
+    }
 
     /** Reconciliation is serialised so a membership change cannot race a start. */
     reconcile(snapshot: readonly AudioParticipant[]): Promise<void> {
@@ -68,6 +74,7 @@ export class AutomaticAudioLifecycle {
                     await this.driver.stop({ quarantine: true });
                 } catch (error) {
                     this.failed = true;
+                    this.failure = "stop";
                     throw error;
                 }
                 this.activeKey = undefined;
@@ -97,6 +104,7 @@ export class AutomaticAudioLifecycle {
                 await this.driver.stop({ quarantine: true });
             } catch (error) {
                 this.failed = true;
+                this.failure = "stop";
                 throw error;
             }
             this.activeKey = undefined;
@@ -110,6 +118,7 @@ export class AutomaticAudioLifecycle {
             // A failed request may have started Egress remotely. Never retry in
             // this instance until an external reconciliation proves it stopped.
             this.failed = true;
+            this.failure = "start";
             throw error;
         }
     }

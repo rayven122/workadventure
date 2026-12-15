@@ -1,6 +1,7 @@
 import type { LookupAddress, LookupAllOptions } from "dns";
 import dnsPromises from "dns/promises";
 import type { MockInstance } from "vitest";
+import axios from "axios";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mapFetcher } from "../src/MapFetcher";
@@ -54,5 +55,42 @@ describe("MapFetcher", () => {
         await expect(
             mapFetcher.isLocalUrl("https://this.domain.name.doesnotexistfoobgjkgfdjkgldf.com"),
         ).rejects.toThrowError();
+    });
+
+    it("reads a map stored next to its WAM through the internal map-storage URL", async () => {
+        const get = vi.spyOn(axios, "get").mockResolvedValue({ data: { type: "map" } });
+
+        await mapFetcher.fetchMap(
+            "https://office.example.com/map-storage/office/office.tmj",
+            "https://office.example.com/map-storage/office/office.wam",
+            false,
+            false,
+            "http://map-storage:3000",
+            "/map-storage",
+        );
+
+        expect(get).toHaveBeenCalledWith(
+            "http://map-storage:3000/office/office.tmj",
+            expect.objectContaining({ headers: { "X-Forwarded-Host": "office.example.com" } }),
+        );
+    });
+
+    it("keeps the public fetch for a map hosted on another origin than its WAM", async () => {
+        mockLookup().mockResolvedValue([{ address: "51.12.42.42", family: 4 }]);
+        const get = vi.spyOn(axios, "get").mockResolvedValue({ data: { type: "map" } });
+
+        await mapFetcher.fetchMap(
+            "https://maps.example.org/office.tmj",
+            "https://office.example.com/map-storage/office/office.wam",
+            false,
+            false,
+            "http://map-storage:3000",
+            "/map-storage",
+        );
+
+        expect(get).toHaveBeenCalledWith(
+            "https://maps.example.org/office.tmj",
+            expect.objectContaining({ headers: {} }),
+        );
     });
 });

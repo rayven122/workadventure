@@ -38,6 +38,33 @@ import { AutomaticAudioJournal, type RecordingSchedule } from "./AutomaticAudioJ
 import { RecordingMembershipHistory } from "./RecordingMembershipHistory";
 import { JournaledAudioDriver } from "./JournaledAudioDriver";
 import { automaticMediaTemplate, automaticVideoEnabled, LiveKitService } from "./Services/LivekitService";
+import { RecordingSkipLog, type RecordingSkipReason, type RecordingTarget } from "./RecordingSkipLog";
+
+/** Setting codes (environment variable names or a short group name) that block automatic recording. */
+export function automaticAudioMissingSettings(state: {
+    scheduled: boolean;
+    turnValid: boolean;
+    journal: boolean;
+    livekit: boolean;
+    playUrl: boolean;
+    frontendUrl: boolean;
+    transfer: boolean;
+    videoTemplate: boolean;
+}): string[] {
+    const missing: string[] = [];
+    if (process.env.RAYVEN_AUTO_AUDIO_ONLY !== "true") missing.push("RAYVEN_AUTO_AUDIO_ONLY");
+    if (process.env.RAYVEN_AUTO_AUDIO_DEDICATED_ROOM !== "true") missing.push("RAYVEN_AUTO_AUDIO_DEDICATED_ROOM");
+    if (!state.scheduled && process.env.RAYVEN_AUTO_AUDIO_UNSCHEDULED_ENABLED !== "true")
+        missing.push("RAYVEN_AUTO_AUDIO_UNSCHEDULED_ENABLED");
+    if (!state.turnValid) missing.push("RAYVEN_AUTO_AUDIO_TURN");
+    if (!state.journal) missing.push("journal");
+    if (!state.livekit) missing.push("livekit");
+    if (!state.playUrl) missing.push("PLAY_URL");
+    if (!state.frontendUrl) missing.push("RAYVEN_AUTO_AUDIO_LIVEKIT_FRONTEND_URL");
+    if (!state.transfer) missing.push("storage");
+    if (!state.videoTemplate) missing.push("RAYVEN_AUTO_MEDIA_TEMPLATE_URL");
+    return missing;
+}
 
 const debug = Debug("space");
 
@@ -69,10 +96,12 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         private _propertiesToSync: string[],
         public readonly world: string,
         private _spaceUpdatedSubject = clientEventsEmitter.spaceUpdatedSubject,
-        private readonly isVerifiedBubbleMember: (uuid: string) => boolean = () => false,
-        isVerifiedBubble = false,
+        /** True only for a member the back itself proves to be in this bubble or meeting-room area. */
+        private readonly isVerifiedMember: (uuid: string) => boolean = () => false,
+        recordingTarget: RecordingTarget | undefined = undefined,
         isScheduledRecording = false,
         resolveRecordingSchedule?: () => Promise<RecordingSchedule | undefined>,
+        mapUnavailable = false,
     ) {
         this.name = name;
         this.users = new Map<SpacesWatcher, Map<SpaceUser["spaceUserId"], SpaceUser>>();
@@ -94,20 +123,28 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             turnValid = false;
             console.error("automatic_turn_misconfigured");
         }
-        const enabled =
-            process.env.RAYVEN_AUTO_AUDIO_ENABLED === "true" &&
-            process.env.RAYVEN_AUTO_AUDIO_ONLY === "true" &&
-            process.env.RAYVEN_AUTO_AUDIO_DEDICATED_ROOM === "true" &&
-            // OPS-275: unscheduled recording is opt-in and always stays admin-only in the ledger.
-            (isScheduledRecording || process.env.RAYVEN_AUTO_AUDIO_UNSCHEDULED_ENABLED === "true") &&
-            isVerifiedBubble &&
-            turnValid &&
-            Boolean(journalUrl && journalKey && journalClientId && journalClientSecret) &&
-            Boolean(LIVEKIT_HOST && LIVEKIT_API_KEY && LIVEKIT_API_SECRET && PLAY_URL && frontendUrl && transfer) &&
+        const automaticEnabled = process.env.RAYVEN_AUTO_AUDIO_ENABLED === "true";
+        // OPS-275: unscheduled recording is opt-in and always stays admin-only in the ledger.
+        const missingSettings = automaticAudioMissingSettings({
+            scheduled: isScheduledRecording,
+            turnValid,
+            journal: Boolean(journalUrl && journalKey && journalClientId && journalClientSecret),
+            livekit: Boolean(LIVEKIT_HOST && LIVEKIT_API_KEY && LIVEKIT_API_SECRET),
+            playUrl: Boolean(PLAY_URL),
+            frontendUrl: Boolean(frontendUrl),
+            transfer: Boolean(transfer),
             // OPS-275: a video recording needs the Egress pages for the camera and screen composites.
-            (!automaticVideoEnabled() || Boolean(automaticMediaTemplate("camera")));
+            videoTemplate: !automaticVideoEnabled() || Boolean(automaticMediaTemplate("camera")),
+        });
+        const enabled = automaticEnabled && recordingTarget !== undefined && missingSettings.length === 0;
+        const skipLog = new RecordingSkipLog(name, recordingTarget ?? "none");
+        if (automaticEnabled) {
+            // Codes only: never a name, address, meeting title or room URL.
+            if (recordingTarget === undefined) skipLog.report(mapUnavailable ? "map_unavailable" : "not_target");
+            else if (missingSettings.length > 0) skipLog.report("config_missing", missingSettings);
+        }
         // OPS-316: a bubble that will not be recorded leaves one reason code (no names or addresses).
-        if (isVerifiedBubble && !enabled && process.env.RAYVEN_AUTO_AUDIO_ENABLED === "true") {
+        if (recordingTarget === "bubble" && !enabled && automaticEnabled) {
             console.error("automatic_audio_bubble_disabled");
         }
         this.communicationManager = new CommunicationManager(
@@ -125,7 +162,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                           );
                           const authenticatedSubject = (spaceUserId: string) => {
                               const user = this.getUser(spaceUserId);
-                              if (!user || !this.isVerifiedBubbleMember(user.uuid)) return undefined;
+                              if (!user || !this.isVerifiedMember(user.uuid)) return undefined;
                               return this.getAuthenticatedSubject(spaceUserId);
                           };
                           const driver = new DedicatedAudioRoomDriver(
@@ -165,6 +202,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                           };
                           return {
                               authenticatedSubject,
+                              reportSkip: (reason: RecordingSkipReason) => skipLog.report(reason),
                               observeMembers:
                                   process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true"
                                       ? (members) => {
