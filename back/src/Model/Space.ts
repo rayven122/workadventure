@@ -106,6 +106,10 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             Boolean(LIVEKIT_HOST && LIVEKIT_API_KEY && LIVEKIT_API_SECRET && PLAY_URL && frontendUrl && transfer) &&
             // OPS-275: a video recording needs the Egress pages for the camera and screen composites.
             (!automaticVideoEnabled() || Boolean(automaticMediaTemplate("camera")));
+        // OPS-316: a bubble that will not be recorded leaves one reason code (no names or addresses).
+        if (isVerifiedBubble && !enabled && process.env.RAYVEN_AUTO_AUDIO_ENABLED === "true") {
+            console.error("automatic_audio_bubble_disabled");
+        }
         this.communicationManager = new CommunicationManager(
             this,
             enabled
