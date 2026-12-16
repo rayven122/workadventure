@@ -27,6 +27,7 @@ import type { IStateLifecycleManager } from "./Interfaces/IStateLifecycleManager
 import type { ICommunicationStrategy, IRecordableStrategy } from "./Interfaces/ICommunicationStrategy";
 import type { AutomaticAudioLifecycle } from "./AutomaticAudioLifecycle";
 import type { RecordingSkipReason } from "./RecordingSkipLog";
+import { recordingFailureCode } from "./RecordingFailure";
 
 /**
  * Factory interface for creating the initial communication state.
@@ -208,7 +209,7 @@ export class CommunicationManager implements ICommunicationManager {
         // Recording errors never prevent the conversation itself. The lifecycle
         // retains failed/ambiguous state and will not issue another start.
         automatic.lifecycle.reconcile(members).catch((error: unknown) => {
-            console.error("automatic_audio_reconcile_failed");
+            console.error("automatic_audio_reconcile_failed", recordingFailureCode(error));
             const code = error instanceof Error ? error.message : "";
             if (code === "audio_lifecycle_closed" || code === "audio_membership_unverified") return;
             if (code === "audio_lifecycle_unresolved") automatic.reportSkip?.("previous_failure");
