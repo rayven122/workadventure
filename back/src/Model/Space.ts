@@ -98,7 +98,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         private _spaceUpdatedSubject = clientEventsEmitter.spaceUpdatedSubject,
         /** True only for a member the back itself proves to be in this bubble or meeting-room area. */
         private readonly isVerifiedMember: (uuid: string) => boolean = () => false,
-        recordingTarget: RecordingTarget | undefined = undefined,
+        /** Re-evaluated from server-held room/group state before constructing automatic audio. */
+        recordingTarget: () => RecordingTarget | undefined = () => undefined,
         isScheduledRecording = false,
         resolveRecordingSchedule?: () => Promise<RecordingSchedule | undefined>,
         mapUnavailable = false,
@@ -136,15 +137,16 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             // OPS-275: a video recording needs the Egress pages for the camera and screen composites.
             videoTemplate: !automaticVideoEnabled() || Boolean(automaticMediaTemplate("camera")),
         });
-        const enabled = automaticEnabled && recordingTarget !== undefined && missingSettings.length === 0;
-        const skipLog = new RecordingSkipLog(name, recordingTarget ?? "none");
+        const initialRecordingTarget = recordingTarget();
+        const enabled = automaticEnabled && missingSettings.length === 0;
+        const skipLog = new RecordingSkipLog(name, initialRecordingTarget ?? "none");
         if (automaticEnabled) {
             // Codes only: never a name, address, meeting title or room URL.
-            if (recordingTarget === undefined) skipLog.report(mapUnavailable ? "map_unavailable" : "not_target");
+            if (initialRecordingTarget === undefined) skipLog.report(mapUnavailable ? "map_unavailable" : "not_target");
             else if (missingSettings.length > 0) skipLog.report("config_missing", missingSettings);
         }
         // OPS-316: a bubble that will not be recorded leaves one reason code (no names or addresses).
-        if (recordingTarget === "bubble" && !enabled && automaticEnabled) {
+        if (initialRecordingTarget === "bubble" && !enabled && automaticEnabled) {
             console.error("automatic_audio_bubble_disabled");
         }
         this.communicationManager = new CommunicationManager(
@@ -152,6 +154,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             enabled
                 ? {
                       automaticAudioFactory: () => {
+                          if (recordingTarget() === undefined) return undefined;
                           const host = LIVEKIT_HOST ?? "";
                           const livekit = new LiveKitService(
                               host,
@@ -457,6 +460,11 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             // So we need to remove user from the source watcher
             this.removeUser(sourceWatcher, spaceUser.spaceUserId);
         }
+    }
+
+    /** Called when a pusher observes this space again; target proof remains server-side. */
+    public refreshAutomaticRecordingTarget(): void {
+        this.communicationManager.handleAutomaticTargetChanged?.();
     }
 
     public removeUser(sourceWatcher: SpacesWatcher, spaceUserId: string): void {
