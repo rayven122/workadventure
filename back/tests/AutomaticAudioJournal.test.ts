@@ -322,17 +322,24 @@ describe("automatic audio journal", () => {
         expect(request).toHaveBeenCalledTimes(1);
     });
 
-    it("does not send duplicate or unauthenticated subjects", async () => {
+    it("does not send duplicate subjects and emits no participant details", async () => {
         const request = vi.fn<typeof fetch>();
         const journal = new AutomaticAudioJournal("https://mtg.example/", key, "room", request, () => now);
-        await expect(journal.intent([members[0], members[0]])).rejects.toThrow("audio_journal_participants_invalid");
+        await expect(journal.intent([members[0], members[0]])).rejects.toThrow("audio_journal_participants_subject_duplicate");
         expect(request).not.toHaveBeenCalled();
     });
 
     it("never sends an intent when a verified email is missing", async () => {
         const request = vi.fn<typeof fetch>();
         const journal = new AutomaticAudioJournal("https://mtg.example/", key, "room", request, () => now);
-        await expect(journal.intent([{ spaceUserId: "one", subject: "user:one" }])).rejects.toThrow("audio_journal_participants_invalid");
+        await expect(journal.intent([{ spaceUserId: "one", subject: "user:one" }])).rejects.toThrow("audio_journal_participants_email_invalid");
+        expect(request).not.toHaveBeenCalled();
+    });
+
+    it("keeps safe classifications distinct without sending participant data", async () => {
+        const request = vi.fn<typeof fetch>();
+        const journal = new AutomaticAudioJournal("https://mtg.example/", key, "room", request, () => now);
+        await expect(journal.intent([])).rejects.toThrow("audio_journal_participants_count_invalid");
         expect(request).not.toHaveBeenCalled();
     });
 });

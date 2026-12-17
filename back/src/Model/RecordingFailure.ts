@@ -2,6 +2,11 @@
 export function recordingFailureCode(error: unknown): string {
     const known = new Set([
         "audio_journal_participants_invalid",
+        "audio_journal_participants_count_invalid",
+        "audio_journal_participants_subject_duplicate",
+        "audio_journal_participants_subject_invalid",
+        "audio_journal_participants_email_duplicate",
+        "audio_journal_participants_email_invalid",
         "audio_journal_request_failed",
         "audio_journal_ack_invalid",
         "audio_journal_state_invalid",

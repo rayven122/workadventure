@@ -6,6 +6,9 @@ describe("録音失敗の安全な分類", () => {
         expect(recordingFailureCode(new Error("audio_journal_participants_invalid"))).toBe(
             "audio_journal_participants_invalid",
         );
+        expect(recordingFailureCode(new Error("audio_journal_participants_email_invalid"))).toBe(
+            "audio_journal_participants_email_invalid",
+        );
         expect(recordingFailureCode(new Error("audio_journal_request_failed"))).toBe("audio_journal_request_failed");
         expect(recordingFailureCode(new Error("audio_egress_start_failed"))).toBe("audio_egress_start_failed");
         expect(recordingFailureCode(new Error("audio_egress_unavailable"))).toBe("audio_egress_unavailable");
