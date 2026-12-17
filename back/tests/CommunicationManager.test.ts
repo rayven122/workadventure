@@ -253,6 +253,7 @@ describe("CommunicationManager", () => {
                 automaticAudio: {
                     lifecycle: new AutomaticAudioLifecycle(driver),
                     authenticatedSubject: (id) => new Map([["user_1", "user:a"], ["user_2", "user:b"]]).get(id),
+                    authenticatedEmail: (id) => new Map([["user_1", "a@example.test"], ["user_2", "b@example.test"]]).get(id),
                 },
             });
             const first = createSpaceUser("user_1");
@@ -276,6 +277,7 @@ describe("CommunicationManager", () => {
                         stop: vi.fn().mockResolvedValue(undefined),
                     }),
                     authenticatedSubject: (id) => subjects.get(id),
+                    authenticatedEmail: (id) => new Map([["user_1", "a@example.test"], ["guest", "b@example.test"]]).get(id),
                     reportSkip,
                 },
             });
