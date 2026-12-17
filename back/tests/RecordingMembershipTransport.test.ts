@@ -16,6 +16,25 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe("membership transport ordering", () => {
+    it("keeps a membership message flowing when shadow input is invalid", async () => {
+        vi.stubEnv("RAYVEN_RECORDING_EVIDENCE_SHADOW", "true");
+        handlers.handleJoinSpaceMessage.mockClear();
+        const call = Object.assign(new EventEmitter(), { write: vi.fn(), end: vi.fn() });
+        const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            spaceManager.watchSpace(call as unknown as SpaceSocket);
+            call.emit("data", {
+                message: { $case: "joinSpaceMessage", joinSpaceMessage: { spaceName: "room" } },
+            });
+            await flush();
+            expect(handlers.handleJoinSpaceMessage).toHaveBeenCalledOnce();
+            expect(quiet).toHaveBeenCalledWith("recording_membership_shadow_invalid");
+        } finally {
+            call.emit("end");
+            quiet.mockRestore();
+        }
+    });
+
     it("keeps normal membership traffic after the evidence queue fails", async () => {
         vi.stubEnv("RAYVEN_RECORDING_EVIDENCE_SHADOW", "true");
         handlers.handleSyncSpaceUsersMessage.mockClear();

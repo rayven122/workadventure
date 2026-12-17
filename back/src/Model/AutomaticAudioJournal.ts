@@ -139,16 +139,18 @@ export class AutomaticAudioJournal {
             if (this.state !== "new") throw new Error("audio_journal_state_invalid");
             const subjects = participants.map((participant) => participant.subject);
             const emails = participants.map((participant) => participant.email?.toLowerCase() ?? "");
-            if (
-                subjects.length < 1 ||
-                subjects.length > 50 ||
-                new Set(subjects).size !== subjects.length ||
-                subjects.some((subject) => !/^user:[A-Za-z0-9_.:@+-]{1,195}$/.test(subject)) ||
-                new Set(emails).size !== emails.length ||
-                emails.some((email) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
-            ) {
-                throw new Error("audio_journal_participants_invalid");
-            }
+            // These classifications deliberately reveal only which invariant failed.
+            // Subjects, e-mails, participant counts and membership details stay out
+            // of logs and error payloads.
+            if (subjects.length < 1 || subjects.length > 50)
+                throw new Error("audio_journal_participants_count_invalid");
+            if (new Set(subjects).size !== subjects.length)
+                throw new Error("audio_journal_participants_subject_duplicate");
+            if (subjects.some((subject) => !/^user:[A-Za-z0-9_.:@+-]{1,195}$/.test(subject)))
+                throw new Error("audio_journal_participants_subject_invalid");
+            if (new Set(emails).size !== emails.length) throw new Error("audio_journal_participants_email_duplicate");
+            if (emails.some((email) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))
+                throw new Error("audio_journal_participants_email_invalid");
             await this.post("intent", {
                 participants: subjects.map((subject, index) => ({ subject, email: emails[index] })),
             });
