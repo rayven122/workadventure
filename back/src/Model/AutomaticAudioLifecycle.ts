@@ -89,11 +89,21 @@ export class AutomaticAudioLifecycle {
         if (this.failed) throw new Error("audio_lifecycle_unresolved");
         const ids = new Set<string>();
         const subjects = new Set<string>();
+        const emails = new Set<string>();
         const valid = members.every((member) => {
-            if (!member.spaceUserId || !member.subject || ids.has(member.spaceUserId) || subjects.has(member.subject))
+            const email = member.email?.toLowerCase() ?? "";
+            if (
+                !member.spaceUserId ||
+                !member.subject ||
+                !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+                ids.has(member.spaceUserId) ||
+                subjects.has(member.subject) ||
+                emails.has(email)
+            )
                 return false;
             ids.add(member.spaceUserId);
             subjects.add(member.subject);
+            emails.add(email);
             return true;
         });
         const ordered = [...members].sort((a, b) => a.spaceUserId.localeCompare(b.spaceUserId));
