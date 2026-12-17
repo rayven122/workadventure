@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RecordingWebhookPhase, SpaceUser } from "@workadventure/messages";
 import type { EgressInfo } from "livekit-server-sdk";
-import { EgressStatus } from "livekit-server-sdk";
+import { EgressStatus, TwirpError } from "livekit-server-sdk";
 import type { LivekitWebhookError } from "../src/Model/Services/LivekitService";
 import { automaticMediaTemplate, LiveKitService } from "../src/Model/Services/LivekitService";
 import { RecordingRoomAccess } from "../src/Model/RecordingRoomAccess";
@@ -245,6 +245,37 @@ describe("LiveKitService", () => {
             ),
         ).rejects.toThrow("audio_egress_start_failed");
         expect(start).not.toHaveBeenCalled();
+    });
+
+    it("classifies only a safe Twirp Egress code without exposing its message or metadata", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_S3_ENDPOINT", "https://quarantine.invalid");
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_S3_ACCESS_KEY", "test-key");
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_S3_SECRET_KEY", "test-secret");
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_S3_REGION", "test-region");
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_S3_BUCKET", "isolated-bucket");
+        const start = vi.fn().mockRejectedValue(
+            new TwirpError("Service Unavailable", "secret endpoint and request body", 503, "unavailable", {
+                authorization: "secret",
+            }),
+        );
+        const service = createService(vi.fn(), start);
+        const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+            await expect(
+                service.startRecording(
+                    "room",
+                    SpaceUser.fromPartial({ spaceUserId: "u", uuid: "u" }),
+                    "folder",
+                    "session",
+                    undefined,
+                    true,
+                ),
+            ).rejects.toThrow("audio_egress_unavailable");
+            expect(log).toHaveBeenCalledWith("livekit_recording_start_failed");
+        } finally {
+            log.mockRestore();
+        }
     });
 
     it("renders the camera and the screen share with separate Egress pages (OPS-275)", async () => {

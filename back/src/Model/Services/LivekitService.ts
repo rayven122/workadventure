@@ -7,6 +7,7 @@ import {
     EgressClient,
     EgressStatus,
     WebhookReceiver,
+    TwirpError,
     EncodedFileOutput,
     S3Upload,
     EncodedFileType,
@@ -32,6 +33,26 @@ const defaultRoomServiceClient = (livekitHost: string, livekitApiKey: string, li
 
 const defaultEgressClient = (livekitHost: string, livekitApiKey: string, livekitApiSecret: string) =>
     new EgressClient(livekitHost, livekitApiKey, livekitApiSecret);
+
+/**
+ * Twirp's code is protocol metadata, unlike its message and metadata fields,
+ * which can contain endpoint details, request content, or credentials. Keep
+ * only this small, fixed allow-list available to automatic-recording logs.
+ */
+function safeEgressStartFailureCode(error: unknown): string {
+    if (!(error instanceof TwirpError)) return "audio_egress_start_failed";
+    const codes: Record<string, string> = {
+        unavailable: "audio_egress_unavailable",
+        unauthenticated: "audio_egress_unauthenticated",
+        permission_denied: "audio_egress_permission_denied",
+        invalid_argument: "audio_egress_invalid_argument",
+        failed_precondition: "audio_egress_failed_precondition",
+        resource_exhausted: "audio_egress_resource_exhausted",
+        deadline_exceeded: "audio_egress_deadline_exceeded",
+        not_found: "audio_egress_not_found",
+    };
+    return error.code && codes[error.code] ? codes[error.code] : "audio_egress_start_failed";
+}
 
 const TERMINAL_EGRESS_STATUSES = new Set<EgressStatus>([
     EgressStatus.EGRESS_COMPLETE,
@@ -353,7 +374,7 @@ export class LiveKitService {
             // expose the fixed stage code to the automatic-recording logger.
             console.error("livekit_recording_start_failed");
             Sentry.captureMessage("livekit_recording_start_failed");
-            throw new Error("audio_egress_start_failed", { cause: error });
+            throw new Error(safeEgressStartFailureCode(error), { cause: error });
         }
     }
 

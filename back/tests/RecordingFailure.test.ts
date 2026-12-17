@@ -8,6 +8,7 @@ describe("録音失敗の安全な分類", () => {
         );
         expect(recordingFailureCode(new Error("audio_journal_request_failed"))).toBe("audio_journal_request_failed");
         expect(recordingFailureCode(new Error("audio_egress_start_failed"))).toBe("audio_egress_start_failed");
+        expect(recordingFailureCode(new Error("audio_egress_unavailable"))).toBe("audio_egress_unavailable");
         expect(
             recordingFailureCode(
                 new Error("Failed to start recording", { cause: new Error("audio_egress_start_failed") }),
