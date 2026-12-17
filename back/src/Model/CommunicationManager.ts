@@ -83,7 +83,7 @@ export interface CommunicationManagerDependencies {
     };
     automaticAudioFactory?: (
         recordings: IRecordingManager,
-    ) => NonNullable<CommunicationManagerDependencies["automaticAudio"]>;
+    ) => CommunicationManagerDependencies["automaticAudio"] | undefined;
 }
 
 /**
@@ -104,7 +104,8 @@ export class CommunicationManager implements ICommunicationManager {
     private readonly lifecycleManager: IStateLifecycleManager;
     private readonly space: ICommunicationSpace;
     private readonly _recordingManager: IRecordingManager;
-    private readonly automaticAudio?: CommunicationManagerDependencies["automaticAudio"];
+    private automaticAudio?: CommunicationManagerDependencies["automaticAudio"];
+    private readonly automaticAudioFactory?: CommunicationManagerDependencies["automaticAudioFactory"];
 
     private static readonly DEFAULT_LIVEKIT_TO_WEBRTC_DELAY_MS = 20_000; // 20 seconds
 
@@ -144,8 +145,8 @@ export class CommunicationManager implements ICommunicationManager {
         this._recordingManager =
             dependencies.recordingManager ??
             new RecordingManager(this.space, this.orchestrator, this.userRegistry, this.lifecycleManager);
-        this.automaticAudio =
-            dependencies.automaticAudio ?? dependencies.automaticAudioFactory?.(this._recordingManager);
+        this.automaticAudio = dependencies.automaticAudio;
+        this.automaticAudioFactory = dependencies.automaticAudioFactory;
 
         // Initialize transition policy with LiveKit availability checker
         this.policy =
@@ -190,7 +191,8 @@ export class CommunicationManager implements ICommunicationManager {
     }
 
     private reconcileAutomaticAudio(): void {
-        const automatic = this.automaticAudio;
+        const automatic = this.automaticAudio ?? this.automaticAudioFactory?.(this._recordingManager);
+        if (automatic) this.automaticAudio = automatic;
         if (!automatic) return;
         const members = [...this.userRegistry.getUsers().values()].map((user) => ({
             spaceUserId: user.spaceUserId,
@@ -218,6 +220,11 @@ export class CommunicationManager implements ICommunicationManager {
     }
 
     public handleAutomaticIdentityChanged(): void {
+        this.reconcileAutomaticAudio();
+    }
+
+    /** Re-check a server-held recording target; unresolved targets never create a driver. */
+    public handleAutomaticTargetChanged(): void {
         this.reconcileAutomaticAudio();
     }
 
