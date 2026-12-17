@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { AutomaticAudioLifecycle } from "../src/Model/AutomaticAudioLifecycle";
 
-const one = { spaceUserId: "1", subject: "a" };
-const two = { spaceUserId: "2", subject: "b" };
-const three = { spaceUserId: "3", subject: "c" };
+const one = { spaceUserId: "1", subject: "a", email: "one@example.test" };
+const two = { spaceUserId: "2", subject: "b", email: "two@example.test" };
+const three = { spaceUserId: "3", subject: "c", email: "three@example.test" };
 
 describe("automatic audio lifecycle", () => {
     it("stops on close and refuses future reconciliation", async () => {
@@ -52,6 +52,18 @@ describe("automatic audio lifecycle", () => {
         await lifecycle.reconcile([one, two]);
         await expect(lifecycle.reconcile([one, { spaceUserId: "2", subject: "" }])).rejects.toThrow("audio_membership_unverified");
         expect(driver.stop).toHaveBeenCalledTimes(1);
+    });
+    it("does not poison a lifecycle for incomplete or duplicate authenticated emails", async () => {
+        const driver = { start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined) };
+        const lifecycle = new AutomaticAudioLifecycle(driver);
+        await expect(lifecycle.reconcile([{ spaceUserId: "1", subject: "a" }, two])).rejects.toThrow(
+            "audio_membership_unverified",
+        );
+        await expect(lifecycle.reconcile([one, { ...two, email: one.email }])).rejects.toThrow(
+            "audio_membership_unverified",
+        );
+        await lifecycle.reconcile([one, two]);
+        expect(driver.start).toHaveBeenCalledOnce();
     });
     it("does not restart if the previous stop cannot be confirmed", async () => {
         const driver = { start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockRejectedValue(new Error("unconfirmed")) };
