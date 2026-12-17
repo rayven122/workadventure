@@ -348,9 +348,12 @@ export class LiveKitService {
                 roomName: result.roomName,
             };
         } catch (error) {
-            console.error("Error starting recording:", error);
-            Sentry.captureException(error);
-            throw new Error("Failed to start recording", { cause: error });
+            // The LiveKit SDK error may contain an endpoint, a request body, or
+            // credentials. Keep it as a cause for local control flow only and
+            // expose the fixed stage code to the automatic-recording logger.
+            console.error("livekit_recording_start_failed");
+            Sentry.captureMessage("livekit_recording_start_failed");
+            throw new Error("audio_egress_start_failed", { cause: error });
         }
     }
 

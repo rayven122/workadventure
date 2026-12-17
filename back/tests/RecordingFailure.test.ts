@@ -7,10 +7,17 @@ describe("録音失敗の安全な分類", () => {
             "audio_journal_participants_invalid",
         );
         expect(recordingFailureCode(new Error("audio_journal_request_failed"))).toBe("audio_journal_request_failed");
+        expect(recordingFailureCode(new Error("audio_egress_start_failed"))).toBe("audio_egress_start_failed");
+        expect(
+            recordingFailureCode(
+                new Error("Failed to start recording", { cause: new Error("audio_egress_start_failed") }),
+            ),
+        ).toBe("audio_egress_start_failed");
     });
 
     it("秘密や参加者を含み得る未知の例外を出さない", () => {
         expect(recordingFailureCode(new Error("audio_journal_request_failed secret@example.test"))).toBe("unknown");
+        expect(recordingFailureCode(new Error("outer", { cause: new Error("secret@example.test") }))).toBe("unknown");
         expect(recordingFailureCode({ message: "audio_journal_request_failed" })).toBe("unknown");
         expect(recordingFailureCode(null)).toBe("unknown");
     });

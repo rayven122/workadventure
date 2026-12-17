@@ -6,7 +6,13 @@ import type { LivekitWebhookError } from "../src/Model/Services/LivekitService";
 import { automaticMediaTemplate, LiveKitService } from "../src/Model/Services/LivekitService";
 import { RecordingRoomAccess } from "../src/Model/RecordingRoomAccess";
 
-function createService(stopEgress = vi.fn(), startRoomCompositeEgress = vi.fn(), receive = vi.fn(), listEgress = vi.fn(), rooms = { deleteRoom: vi.fn(), listRooms: vi.fn() }) {
+function createService(
+    stopEgress = vi.fn(),
+    startRoomCompositeEgress = vi.fn(),
+    receive = vi.fn(),
+    listEgress = vi.fn(),
+    rooms = { deleteRoom: vi.fn(), listRooms: vi.fn() },
+) {
     return new LiveKitService(
         "http://livekit.local",
         "api-key",
@@ -18,17 +24,17 @@ function createService(stopEgress = vi.fn(), startRoomCompositeEgress = vi.fn(),
                 listRooms: rooms.listRooms,
                 createRoom: vi.fn(),
                 deleteRoom: rooms.deleteRoom,
-            } as never),
+            }) as never,
         () =>
             ({
                 stopEgress,
                 startRoomCompositeEgress,
                 listEgress,
-            } as never),
+            }) as never,
         () =>
             ({
                 receive,
-            } as never)
+            }) as never,
     );
 }
 
@@ -48,7 +54,10 @@ describe("LiveKitService", () => {
     afterEach(() => vi.unstubAllEnvs());
 
     it("propagates recording-room cleanup failure and confirms deletion", async () => {
-        const rooms = { deleteRoom: vi.fn().mockResolvedValue(undefined), listRooms: vi.fn().mockResolvedValue([{ name: "rayven-recording-1" }]) };
+        const rooms = {
+            deleteRoom: vi.fn().mockResolvedValue(undefined),
+            listRooms: vi.fn().mockResolvedValue([{ name: "rayven-recording-1" }]),
+        };
         const service = createService(vi.fn(), vi.fn(), vi.fn(), vi.fn(), rooms);
         await expect(service.deleteRecordingRoomAndConfirm("ordinary-room")).rejects.toThrow();
         expect(rooms.deleteRoom).not.toHaveBeenCalled();
@@ -72,8 +81,13 @@ describe("LiveKitService", () => {
         vi.stubEnv("RAYVEN_RECORDING_CONSENT_REQUIRED", "false");
         const service = createService();
         const access = new RecordingRoomAccess([{ spaceUserId: "one", uuid: "verified" }]);
-        await expect(service.generateRecordingRoomToken(access, SpaceUser.fromPartial({ spaceUserId: "one", uuid: "wrong" }))).rejects.toThrow();
-        const token = await service.generateRecordingRoomToken(access, SpaceUser.fromPartial({ spaceUserId: "one", uuid: "verified" }));
+        await expect(
+            service.generateRecordingRoomToken(access, SpaceUser.fromPartial({ spaceUserId: "one", uuid: "wrong" })),
+        ).rejects.toThrow();
+        const token = await service.generateRecordingRoomToken(
+            access,
+            SpaceUser.fromPartial({ spaceUserId: "one", uuid: "verified" }),
+        );
         const payload = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());
         expect(payload.video.room).toBe(access.getRoomName());
         expect(payload.sub).toBe("one");
@@ -83,7 +97,9 @@ describe("LiveKitService", () => {
         expect(payload.exp - payload.nbf).toBeLessThanOrEqual(30);
     });
     it("queries authoritative Egress state for the requested recording and room", async () => {
-        const list = vi.fn().mockResolvedValue([{ egressId: "e1", roomName: "room", status: EgressStatus.EGRESS_COMPLETE }]);
+        const list = vi
+            .fn()
+            .mockResolvedValue([{ egressId: "e1", roomName: "room", status: EgressStatus.EGRESS_COMPLETE }]);
         const service = createService(vi.fn(), vi.fn(), vi.fn(), list);
         expect(await service.confirmRecordingStopped("e1", "room")).toBe(true);
         expect(list).toHaveBeenCalledWith({ egressId: "e1" });
@@ -146,7 +162,7 @@ describe("LiveKitService", () => {
         trackRecording(service, { egressId: "egress-2", status: EgressStatus.EGRESS_ACTIVE });
 
         await expect(service.stopRecording()).rejects.toThrow(
-            "Multiple active recordings found; egressId is required to stop a specific recording"
+            "Multiple active recordings found; egressId is required to stop a specific recording",
         );
         expect(stopEgress).not.toHaveBeenCalled();
     });
@@ -166,7 +182,7 @@ describe("LiveKitService", () => {
                 name: "User 1",
             } as never,
             "folder-name",
-            "session-1"
+            "session-1",
         );
 
         expect(result).toEqual({
@@ -184,7 +200,7 @@ describe("LiveKitService", () => {
                         signingKey: "api-key",
                     }),
                 ],
-            })
+            }),
         );
         expect(getTrackedRecordings(service).has("egress-1")).toBe(true);
     });
@@ -198,7 +214,14 @@ describe("LiveKitService", () => {
         vi.stubEnv("RAYVEN_AUTO_AUDIO_S3_BUCKET", "isolated-bucket");
         const start = vi.fn().mockResolvedValue({ egressId: "e1", roomName: "room" });
         const service = createService(vi.fn(), start);
-        await service.startRecording("room", SpaceUser.fromPartial({ spaceUserId: "u1", uuid: "u1" }), "folder", "session", undefined, true);
+        await service.startRecording(
+            "room",
+            SpaceUser.fromPartial({ spaceUserId: "u1", uuid: "u1" }),
+            "folder",
+            "session",
+            undefined,
+            true,
+        );
         const [, outputs, options] = start.mock.calls[0];
         expect(outputs.file).toBeDefined();
         expect(outputs.images).toBeUndefined();
@@ -211,7 +234,16 @@ describe("LiveKitService", () => {
         vi.stubEnv("RAYVEN_AUTO_AUDIO_S3_BUCKET", "");
         const start = vi.fn();
         const service = createService(vi.fn(), start);
-        await expect(service.startRecording("room", SpaceUser.fromPartial({ spaceUserId: "u", uuid: "u" }), "folder", "session", undefined, true)).rejects.toThrow("Failed to start recording");
+        await expect(
+            service.startRecording(
+                "room",
+                SpaceUser.fromPartial({ spaceUserId: "u", uuid: "u" }),
+                "folder",
+                "session",
+                undefined,
+                true,
+            ),
+        ).rejects.toThrow("audio_egress_start_failed");
         expect(start).not.toHaveBeenCalled();
     });
 
@@ -239,15 +271,25 @@ describe("LiveKitService", () => {
         expect(screenOutputs.images).toBeUndefined();
 
         vi.stubEnv("RAYVEN_AUTO_MEDIA_TEMPLATE_URL", "");
-        await expect(service.startRecording("room", user, "", "session", "grid", false, true)).rejects.toThrow("Failed to start recording");
-        await expect(service.startRecording("room", user, "", "session", "grid", false, false, true)).rejects.toThrow("Failed to start recording");
+        await expect(service.startRecording("room", user, "", "session", "grid", false, true)).rejects.toThrow(
+            "audio_egress_start_failed",
+        );
+        await expect(service.startRecording("room", user, "", "session", "grid", false, false, true)).rejects.toThrow(
+            "audio_egress_start_failed",
+        );
         expect(start).toHaveBeenCalledTimes(2);
     });
 
     it("accepts only a plain directory URL for the Egress pages (OPS-275)", () => {
         vi.stubEnv("RAYVEN_AUTO_MEDIA_TEMPLATE_URL", "http://127.0.0.1:8088/pages/");
         expect(automaticMediaTemplate("screen")).toBe("http://127.0.0.1:8088/pages/screen.html");
-        for (const value of ["http://127.0.0.1:8088/pages", "ftp://host/", "http://u:p@host/", "http://host/?x=1", "not a url"]) {
+        for (const value of [
+            "http://127.0.0.1:8088/pages",
+            "ftp://host/",
+            "http://u:p@host/",
+            "http://host/?x=1",
+            "not a url",
+        ]) {
             vi.stubEnv("RAYVEN_AUTO_MEDIA_TEMPLATE_URL", value);
             expect(automaticMediaTemplate("camera")).toBeUndefined();
         }
@@ -257,7 +299,12 @@ describe("LiveKitService", () => {
         vi.stubEnv("RAYVEN_AUTO_AUDIO_ONLY", "true");
         const start = vi.fn().mockResolvedValue({ egressId: "e1", roomName: "room" });
         const service = createService(vi.fn(), start);
-        await service.startRecording("room", SpaceUser.fromPartial({ spaceUserId: "u", uuid: "u" }), "folder", "manual");
+        await service.startRecording(
+            "room",
+            SpaceUser.fromPartial({ spaceUserId: "u", uuid: "u" }),
+            "folder",
+            "manual",
+        );
         const [, outputs, options] = start.mock.calls[0];
         expect(outputs.images).toBeDefined();
         expect(options.layout).toBe("grid");
@@ -303,7 +350,7 @@ describe("LiveKitService", () => {
         const service = createService(vi.fn(), vi.fn(), receive);
 
         await expect(
-            service.handleLivekitWebhook(Buffer.from("{}"), "jwt-token", "space-name", "session-1")
+            service.handleLivekitWebhook(Buffer.from("{}"), "jwt-token", "space-name", "session-1"),
         ).resolves.toBe("ignored");
     });
 
@@ -312,7 +359,7 @@ describe("LiveKitService", () => {
         const service = createService(vi.fn(), vi.fn(), receive);
 
         await expect(
-            service.handleLivekitWebhook(Buffer.from("{}"), "jwt-token", "space-name", "session-1")
+            service.handleLivekitWebhook(Buffer.from("{}"), "jwt-token", "space-name", "session-1"),
         ).rejects.toMatchObject({
             kind: "unauthorized",
         } satisfies Partial<LivekitWebhookError>);

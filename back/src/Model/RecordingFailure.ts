@@ -18,8 +18,17 @@ export function recordingFailureCode(error: unknown): string {
         "audio_room_membership_unverified",
         "audio_egress_identity_unavailable",
         "audio_egress_room_mismatch",
+        "audio_egress_start_failed",
         "audio_lifecycle_closed",
         "audio_lifecycle_unresolved",
     ]);
-    return error instanceof Error && known.has(error.message) ? error.message : "unknown";
+    // Bound the traversal and only use a message that exactly matches the
+    // allow-list. SDK errors can carry endpoint details or credentials in both
+    // their message and their cause, so neither is ever emitted directly.
+    let current: unknown = error;
+    for (let depth = 0; depth < 4 && current instanceof Error; depth++) {
+        if (known.has(current.message)) return current.message;
+        current = current.cause;
+    }
+    return "unknown";
 }
