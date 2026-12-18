@@ -30,7 +30,7 @@ const createSpace = (target: "bubble" | "meeting_room" | undefined, mapUnavailab
         "world",
         undefined,
         () => true,
-        target,
+        () => target,
         false,
         undefined,
         mapUnavailable,

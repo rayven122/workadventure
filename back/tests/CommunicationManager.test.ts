@@ -310,6 +310,21 @@ describe("CommunicationManager", () => {
             expect(observeMembers).toHaveBeenNthCalledWith(1, [{ spaceUserId: "user_1", subject: "user:a", email: "a@example.test" }]);
             expect(observeMembers).toHaveBeenNthCalledWith(2, []);
         });
+        it("passes only opaque member ids to the membership diagnostic", async () => {
+            const observeMembershipState = vi.fn();
+            const manager = new CommunicationManager(createSpace(), {
+                userRegistry: new UserRegistry(),
+                lifecycleManager: createLifecycleManager(createState(CommunicationType.WEBRTC)),
+                policy: createPolicy(false),
+                automaticAudio: {
+                    lifecycle: new AutomaticAudioLifecycle({ start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined) }),
+                    authenticatedSubject: () => undefined,
+                    observeMembershipState,
+                },
+            });
+            await manager.handleUserAdded(createSpaceUser("user_1"));
+            expect(observeMembershipState).toHaveBeenCalledWith(["user_1"]);
+        });
         it("should add user to registry when user is added", async () => {
             const space = createSpace();
             const userRegistry = new UserRegistry();

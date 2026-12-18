@@ -77,6 +77,8 @@ export interface CommunicationManagerDependencies {
         lifecycle: AutomaticAudioLifecycle;
         authenticatedSubject(spaceUserId: string): string | undefined;
         authenticatedEmail?(spaceUserId: string): string | undefined;
+        /** Privacy-safe aggregate diagnostic; receives opaque in-memory ids only. */
+        observeMembershipState?(spaceUserIds: readonly string[]): void;
         observeMembers?(members: readonly { spaceUserId: string; subject: string; email?: string }[]): void;
         /** Logs, once per reason, why this space is not being recorded (codes only). */
         reportSkip?(reason: RecordingSkipReason): void;
@@ -199,6 +201,7 @@ export class CommunicationManager implements ICommunicationManager {
             subject: automatic.authenticatedSubject(user.spaceUserId) ?? "",
             email: automatic.authenticatedEmail?.(user.spaceUserId),
         }));
+        automatic.observeMembershipState?.(members.map((member) => member.spaceUserId));
         if (automatic.observeMembers) {
             try {
                 automatic.observeMembers(members);

@@ -30,4 +30,29 @@ describe("RecordingSkipLog", () => {
         new RecordingSkipLog("b", "bubble", write).report("start_failed");
         expect(write).toHaveBeenCalledTimes(2);
     });
+
+    it("reports changed membership counts without identities", () => {
+        const write = vi.fn();
+        const log = new RecordingSkipLog("world.abc123-朝会", "bubble", write);
+        const state = {
+            members: 2,
+            logged: 2,
+            verified: 1,
+            subjectPresent: 1,
+            subjectUserPrefixed: 1,
+            emailPresent: 1,
+        };
+        log.reportMembershipState(state);
+        log.reportMembershipState(state);
+        log.reportMembershipState({ ...state, verified: 2 });
+
+        expect(write).toHaveBeenCalledTimes(2);
+        expect(JSON.parse(write.mock.calls[0]?.[0] as string)).toEqual({
+            event: "automatic_audio_membership_state",
+            target: "bubble",
+            space: expect.stringMatching(/^[0-9a-f]{12}$/),
+            ...state,
+        });
+        expect(write.mock.calls.join("\n")).not.toContain("朝会");
+    });
 });

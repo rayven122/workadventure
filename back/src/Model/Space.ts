@@ -79,6 +79,11 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     // Server-only identity; never included in participant broadcasts.
     private readonly authenticatedSubjects = new Map<string, string>();
     private readonly authenticatedEmails = new Map<string, string>();
+    // Boolean provenance only, for anonymous aggregate diagnostics. Never log claim values.
+    private readonly recordingIdentitySignals = new Map<
+        string,
+        { subjectPresent: boolean; subjectUserPrefixed: boolean; emailPresent: boolean }
+    >();
     // This is only a local race detector, not a durable membership proof.
     private audioMembershipRevision = 0;
     private audioWatcherRevision = 0;
@@ -206,6 +211,29 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                           return {
                               authenticatedSubject,
                               reportSkip: (reason: RecordingSkipReason) => skipLog.report(reason),
+                              observeMembershipState: (spaceUserIds: readonly string[]) => {
+                                  const state = spaceUserIds.reduce(
+                                      (counts, spaceUserId) => {
+                                          const user = this.getUser(spaceUserId);
+                                          const signal = this.recordingIdentitySignals.get(spaceUserId);
+                                          if (user?.isLogged) counts.logged++;
+                                          if (user && this.isVerifiedMember(user.uuid)) counts.verified++;
+                                          if (signal?.subjectPresent) counts.subjectPresent++;
+                                          if (signal?.subjectUserPrefixed) counts.subjectUserPrefixed++;
+                                          if (signal?.emailPresent) counts.emailPresent++;
+                                          return counts;
+                                      },
+                                      {
+                                          members: spaceUserIds.length,
+                                          logged: 0,
+                                          verified: 0,
+                                          subjectPresent: 0,
+                                          subjectUserPrefixed: 0,
+                                          emailPresent: 0,
+                                      },
+                                  );
+                                  skipLog.reportMembershipState(state);
+                              },
                               observeMembers:
                                   process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true"
                                       ? (members) => {
@@ -887,6 +915,11 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                     const email = incoming.authenticatedEmail;
                     const user = incoming.user;
                     if (!user) throw new Error("SpaceQueryMessage has no user");
+                    this.recordingIdentitySignals.set(user.spaceUserId, {
+                        subjectPresent: Boolean(subject),
+                        subjectUserPrefixed: subject?.startsWith("user:") ?? false,
+                        emailPresent: Boolean(email),
+                    });
                     // Only server-verified OIDC sessions can supply an identity.
                     // A missing subject is not a person and cannot be recorded.
                     if (user.isLogged && subject?.startsWith("user:") && subject.length > 5) {
@@ -1022,6 +1055,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     private forgetAuthenticatedIdentity(id: string): void {
         this.authenticatedSubjects.delete(id);
         this.authenticatedEmails.delete(id);
+        this.recordingIdentitySignals.delete(id);
     }
 
     /** Identity is available only while the authenticated user remains present. */

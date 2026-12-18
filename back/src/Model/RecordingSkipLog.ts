@@ -24,6 +24,19 @@ export type RecordingSkipReason =
 type Write = (line: string) => void;
 
 /**
+ * Counts only. This is deliberately insufficient to identify a person or to
+ * reconstruct a membership list.
+ */
+export type RecordingMembershipState = {
+    members: number;
+    logged: number;
+    verified: number;
+    subjectPresent: number;
+    subjectUserPrefixed: number;
+    emailPresent: number;
+};
+
+/**
  * Logs why a space was not recorded, once per (space, reason), with codes only:
  * never a user name, email, meeting title or room URL. The space is identified by
  * a short one-way hash so log lines of one space can be correlated.
@@ -31,6 +44,7 @@ type Write = (line: string) => void;
 export class RecordingSkipLog {
     private readonly seen = new Set<RecordingSkipReason>();
     private readonly space: string;
+    private membershipState: string | undefined;
 
     constructor(
         spaceName: string,
@@ -50,6 +64,24 @@ export class RecordingSkipLog {
                 target: this.target,
                 space: this.space,
                 ...(settings && settings.length > 0 ? { settings: [...settings] } : {}),
+            }),
+        );
+    }
+
+    /**
+     * Emits a changed aggregate at most once. It never includes an identity,
+     * a claim value, a user id, or an email address.
+     */
+    reportMembershipState(state: RecordingMembershipState): void {
+        const key = JSON.stringify(state);
+        if (this.membershipState === key) return;
+        this.membershipState = key;
+        this.write(
+            JSON.stringify({
+                event: "automatic_audio_membership_state",
+                target: this.target,
+                space: this.space,
+                ...state,
             }),
         );
     }
