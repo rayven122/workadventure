@@ -1490,7 +1490,8 @@ export class SocketManager {
                 Boolean(schedule),
                 // Re-resolved when each recording starts: a space can outlive or predate a reservation.
                 () => this.resolveRecordingSchedule(joinSpaceMessage),
-                initialTarget !== "bubble" && this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName)?.mapUnavailable === true,
+                initialTarget !== "bubble" &&
+                    this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName)?.mapUnavailable === true,
             );
             this.spaces.set(joinSpaceMessage.spaceName, space);
             clientEventsEmitter.newSpaceSubject.next(space);
