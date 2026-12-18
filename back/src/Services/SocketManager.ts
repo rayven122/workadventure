@@ -1453,12 +1453,14 @@ export class SocketManager {
             const schedule = await this.resolveRecordingSchedule(joinSpaceMessage);
             // OPS-316: the pusher sends "<world>.<group space name>"; a bubble is keyed without the prefix.
             const localSpaceName = proximityGroupSpaceName(joinSpaceMessage.spaceName, joinSpaceMessage.world);
-            const isBubble = localSpaceName !== undefined && this.proximityGroups.has(localSpaceName);
-            // A meeting-room area is proven only from the server-held WAM of the joining room.
-            const meetingRoom = isBubble ? undefined : this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName);
-            const isMeetingRoom = meetingRoom?.area !== undefined;
+            const recordingTarget = (): "bubble" | "meeting_room" | undefined => {
+                if (localSpaceName === undefined) return undefined;
+                if (this.proximityGroups.has(localSpaceName)) return "bubble";
+                return this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName)?.area ? "meeting_room" : undefined;
+            };
+            const initialTarget = recordingTarget();
             const isVerifiedMember = (uuid: string): boolean => {
-                if (isBubble) {
+                if (recordingTarget() === "bubble") {
                     return (
                         (localSpaceName !== undefined &&
                             this.proximityGroups
@@ -1468,7 +1470,7 @@ export class SocketManager {
                         false
                     );
                 }
-                if (!isMeetingRoom) return false;
+                if (recordingTarget() !== "meeting_room") return false;
                 // Re-read the room and its map each time: the area can be edited or the room unloaded.
                 const current = this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName);
                 return (
@@ -1484,11 +1486,12 @@ export class SocketManager {
                 joinSpaceMessage.world,
                 undefined,
                 isVerifiedMember,
-                isBubble ? "bubble" : isMeetingRoom ? "meeting_room" : undefined,
+                recordingTarget,
                 Boolean(schedule),
                 // Re-resolved when each recording starts: a space can outlive or predate a reservation.
                 () => this.resolveRecordingSchedule(joinSpaceMessage),
-                !isBubble && meetingRoom?.mapUnavailable === true,
+                initialTarget !== "bubble" &&
+                    this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName)?.mapUnavailable === true,
             );
             this.spaces.set(joinSpaceMessage.spaceName, space);
             clientEventsEmitter.newSpaceSubject.next(space);
@@ -1497,6 +1500,8 @@ export class SocketManager {
         if (space.filterType !== joinSpaceMessage.filterType) {
             throw new Error("Filter type mismatch when joining space");
         }
+
+        space.refreshAutomaticRecordingTarget();
 
         pusher.watchSpace(space.name);
         try {

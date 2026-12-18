@@ -99,6 +99,29 @@ describe("meeting-room space", () => {
         expect(skipped(log)[0]).toMatchObject({ target: "none", reason: "map_unavailable" });
     });
 
+    it("re-evaluates a meeting-room target when its WAM becomes available after the first join", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ENABLED", "true");
+        const wam: { areas: (typeof area)[] | undefined } = { areas: undefined };
+        const { manager, pusher } = setup(undefined, [
+            { uuid: "inside", isLogged: true, disconnected: false, getPosition: () => ({ x: 120, y: 120 }) },
+        ]);
+        const room = (manager as unknown as { resolvedRooms: Map<string, { getWam(): unknown }> }).resolvedRooms.get(roomUrl);
+        if (!room) throw new Error("room missing");
+        room.getWam = () => (wam.areas ? { areas: wam.areas } : undefined);
+
+        const isVerifiedMember = await join(manager, pusher, `world.${local}`);
+        expect(isVerifiedMember("inside")).toBe(false);
+        wam.areas = [area];
+        await manager.handleJoinSpaceMessage(pusher, {
+            spaceName: `world.${local}`,
+            world: "world",
+            roomUrl,
+            filterType: FilterType.ALL_USERS,
+            propertiesToSync: [],
+        });
+        expect(isVerifiedMember("inside")).toBe(true);
+    });
+
     it("keeps verifying a bubble by its proximity group, as before", async () => {
         vi.stubEnv("RAYVEN_AUTO_AUDIO_ENABLED", "true");
         const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
@@ -116,5 +139,23 @@ describe("meeting-room space", () => {
         expect(isVerifiedMember("member")).toBe(true);
         expect(isVerifiedMember("guest")).toBe(false);
         expect(isVerifiedMember("unknown")).toBe(false);
+    });
+
+    it("re-evaluates a bubble target when its proximity group appears after the first join", async () => {
+        vi.stubEnv("RAYVEN_AUTO_AUDIO_ENABLED", "true");
+        const { manager, pusher } = setup({ areas: [area] }, []);
+        const isVerifiedMember = await join(manager, pusher, "world.bubble-late");
+        expect(isVerifiedMember("member")).toBe(false);
+        (manager as unknown as { proximityGroups: Map<string, unknown> }).proximityGroups.set("bubble-late", {
+            getUsers: () => [{ uuid: "member", isLogged: true, disconnected: false }],
+        });
+        await manager.handleJoinSpaceMessage(pusher, {
+            spaceName: "world.bubble-late",
+            world: "world",
+            roomUrl,
+            filterType: FilterType.ALL_USERS,
+            propertiesToSync: [],
+        });
+        expect(isVerifiedMember("member")).toBe(true);
     });
 });

@@ -79,6 +79,11 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     // Server-only identity; never included in participant broadcasts.
     private readonly authenticatedSubjects = new Map<string, string>();
     private readonly authenticatedEmails = new Map<string, string>();
+    // Boolean provenance only, for anonymous aggregate diagnostics. Never log claim values.
+    private readonly recordingIdentitySignals = new Map<
+        string,
+        { subjectPresent: boolean; subjectUserPrefixed: boolean; emailPresent: boolean }
+    >();
     // This is only a local race detector, not a durable membership proof.
     private audioMembershipRevision = 0;
     private audioWatcherRevision = 0;
@@ -98,7 +103,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         private _spaceUpdatedSubject = clientEventsEmitter.spaceUpdatedSubject,
         /** True only for a member the back itself proves to be in this bubble or meeting-room area. */
         private readonly isVerifiedMember: (uuid: string) => boolean = () => false,
-        recordingTarget: RecordingTarget | undefined = undefined,
+        /** Re-evaluated from server-held room/group state before constructing automatic audio. */
+        recordingTarget: () => RecordingTarget | undefined = () => undefined,
         isScheduledRecording = false,
         resolveRecordingSchedule?: () => Promise<RecordingSchedule | undefined>,
         mapUnavailable = false,
@@ -136,15 +142,16 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             // OPS-275: a video recording needs the Egress pages for the camera and screen composites.
             videoTemplate: !automaticVideoEnabled() || Boolean(automaticMediaTemplate("camera")),
         });
-        const enabled = automaticEnabled && recordingTarget !== undefined && missingSettings.length === 0;
-        const skipLog = new RecordingSkipLog(name, recordingTarget ?? "none");
+        const initialRecordingTarget = recordingTarget();
+        const enabled = automaticEnabled && missingSettings.length === 0;
+        const skipLog = new RecordingSkipLog(name, initialRecordingTarget ?? "none");
         if (automaticEnabled) {
             // Codes only: never a name, address, meeting title or room URL.
-            if (recordingTarget === undefined) skipLog.report(mapUnavailable ? "map_unavailable" : "not_target");
+            if (initialRecordingTarget === undefined) skipLog.report(mapUnavailable ? "map_unavailable" : "not_target");
             else if (missingSettings.length > 0) skipLog.report("config_missing", missingSettings);
         }
         // OPS-316: a bubble that will not be recorded leaves one reason code (no names or addresses).
-        if (recordingTarget === "bubble" && !enabled && automaticEnabled) {
+        if (initialRecordingTarget === "bubble" && !enabled && automaticEnabled) {
             console.error("automatic_audio_bubble_disabled");
         }
         this.communicationManager = new CommunicationManager(
@@ -152,6 +159,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             enabled
                 ? {
                       automaticAudioFactory: () => {
+                          if (recordingTarget() === undefined) return undefined;
                           const host = LIVEKIT_HOST ?? "";
                           const livekit = new LiveKitService(
                               host,
@@ -203,6 +211,29 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                           return {
                               authenticatedSubject,
                               reportSkip: (reason: RecordingSkipReason) => skipLog.report(reason),
+                              observeMembershipState: (spaceUserIds: readonly string[]) => {
+                                  const state = spaceUserIds.reduce(
+                                      (counts, spaceUserId) => {
+                                          const user = this.getUser(spaceUserId);
+                                          const signal = this.recordingIdentitySignals.get(spaceUserId);
+                                          if (user?.isLogged) counts.logged++;
+                                          if (user && this.isVerifiedMember(user.uuid)) counts.verified++;
+                                          if (signal?.subjectPresent) counts.subjectPresent++;
+                                          if (signal?.subjectUserPrefixed) counts.subjectUserPrefixed++;
+                                          if (signal?.emailPresent) counts.emailPresent++;
+                                          return counts;
+                                      },
+                                      {
+                                          members: spaceUserIds.length,
+                                          logged: 0,
+                                          verified: 0,
+                                          subjectPresent: 0,
+                                          subjectUserPrefixed: 0,
+                                          emailPresent: 0,
+                                      },
+                                  );
+                                  skipLog.reportMembershipState(state);
+                              },
                               observeMembers:
                                   process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true"
                                       ? (members) => {
@@ -457,6 +488,11 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             // So we need to remove user from the source watcher
             this.removeUser(sourceWatcher, spaceUser.spaceUserId);
         }
+    }
+
+    /** Called when a pusher observes this space again; target proof remains server-side. */
+    public refreshAutomaticRecordingTarget(): void {
+        this.communicationManager.handleAutomaticTargetChanged?.();
     }
 
     public removeUser(sourceWatcher: SpacesWatcher, spaceUserId: string): void {
@@ -879,6 +915,11 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                     const email = incoming.authenticatedEmail;
                     const user = incoming.user;
                     if (!user) throw new Error("SpaceQueryMessage has no user");
+                    this.recordingIdentitySignals.set(user.spaceUserId, {
+                        subjectPresent: Boolean(subject),
+                        subjectUserPrefixed: subject?.startsWith("user:") ?? false,
+                        emailPresent: Boolean(email),
+                    });
                     // Only server-verified OIDC sessions can supply an identity.
                     // A missing subject is not a person and cannot be recorded.
                     if (user.isLogged && subject?.startsWith("user:") && subject.length > 5) {
@@ -1014,6 +1055,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     private forgetAuthenticatedIdentity(id: string): void {
         this.authenticatedSubjects.delete(id);
         this.authenticatedEmails.delete(id);
+        this.recordingIdentitySignals.delete(id);
     }
 
     /** Identity is available only while the authenticated user remains present. */

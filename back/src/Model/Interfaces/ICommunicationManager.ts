@@ -3,6 +3,7 @@ import type { ManagedRecordingState } from "../RecordingManager";
 
 export interface ICommunicationManager {
     handleAutomaticIdentityChanged?(): void;
+    handleAutomaticTargetChanged?(): void;
     getRecordingEgressId?(): string | undefined;
     approveRecordingFor(user: SpaceUser): void;
     getRecordingState(): ManagedRecordingState;
