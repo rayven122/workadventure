@@ -99,9 +99,31 @@ function positionIsInsideArea(moveTo: string, area: TrustedWorkAdventureArea): b
 export function isTheLivekitAreaForSpace(area: TrustedWorkAdventureArea, roomUrl: string, spaceName: string): boolean {
     return area.properties.some((property) => {
         if (property.type !== "livekitRoomProperty") return false;
-        const roomId = property.roomName?.trim() || property.id;
+        // Keep a nonblank name byte-for-byte. The client only trims to decide
+        // whether it must fall back to the property id; trimming before the
+        // slug hash would select a different LiveKit room.
+        const roomId = property.roomName?.trim() ? property.roomName : property.id;
         return roomId !== undefined && slugifyJitsiRoomName(roomId, roomUrl).trim() === spaceName;
     });
+}
+
+/**
+ * Resolve the destination before considering its LiveKit property. A schedule
+ * is proof for recording, so ambiguous coordinates, ids or names fail closed
+ * rather than selecting a similarly named area for a different meeting.
+ */
+function resolveScheduledArea(
+    moveTo: string,
+    areas: readonly TrustedWorkAdventureArea[],
+): TrustedWorkAdventureArea | undefined {
+    const isPosition = /^-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?$/.test(moveTo);
+    const matches = isPosition
+        ? areas.filter((area) => positionIsInsideArea(moveTo, area))
+        : areas.filter((area) => area.id === moveTo);
+    if (matches.length === 1) return matches[0];
+    if (matches.length > 1) return undefined;
+    const named = areas.filter((area) => area.name === moveTo);
+    return named.length === 1 ? named[0] : undefined;
 }
 
 /**
@@ -125,19 +147,11 @@ export function resolveScheduledWorkAdventureRoom(
     } catch {
         return undefined;
     }
-    const matchingAreas = areas.filter((area) => isTheLivekitAreaForSpace(area, roomUrl, spaceName));
-    if (matchingAreas.length !== 1) return undefined;
-    const area = matchingAreas[0];
-    if (!area) return undefined;
-    const matches = schedules.filter(
-        (schedule) =>
-            schedule.startsAt <= now &&
-            now <= schedule.endsAt &&
-            schedule.moveTo !== undefined &&
-            (schedule.moveTo === area.id ||
-                schedule.moveTo === area.name ||
-                positionIsInsideArea(schedule.moveTo, area)),
-    );
+    const matches = schedules.filter((schedule) => {
+        if (schedule.startsAt > now || now > schedule.endsAt || schedule.moveTo === undefined) return false;
+        const area = resolveScheduledArea(schedule.moveTo, areas);
+        return area !== undefined && isTheLivekitAreaForSpace(area, roomUrl, spaceName);
+    });
     if (matches.length !== 1) return undefined;
     const schedule = matches[0];
     if (!schedule) return undefined;

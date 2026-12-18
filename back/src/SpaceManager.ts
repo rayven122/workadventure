@@ -181,8 +181,10 @@ const spaceManager = {
         };
 
         call.on("data", (message: PusherToBackSpaceMessage) => {
-            const space =
-                process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" ? membershipSpace(message) : undefined;
+            // Join and membership messages must preserve their wire order even
+            // without shadow diagnostics: space creation can await a schedule
+            // lookup, while the following add-user query must see that space.
+            const space = membershipSpace(message);
             if (!space) {
                 handleMessage(message, false).catch(() => console.error("recording_membership_message_failed"));
                 return;

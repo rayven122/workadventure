@@ -133,6 +133,9 @@ export class SocketManager {
     private roomsPromises = new Map<string, PromiseLike<GameRoom>>();
 
     private spaces = new Map<string, Space>();
+    // A schedule lookup is asynchronous. All pushers joining the same space
+    // must share that lookup and the one resulting Space instance.
+    private readonly spaceInitializations = new Map<string, Promise<Space>>();
     // Populated only by the server's proximity Group lifecycle, never by clients.
     private readonly proximityGroups = new Map<string, Group>();
 
@@ -1450,51 +1453,18 @@ export class SocketManager {
             if (joinSpaceMessage.filterType === FilterType.UNRECOGNIZED) {
                 throw new Error("Unrecognized filter type when joining space");
             }
-            const schedule = await this.resolveRecordingSchedule(joinSpaceMessage);
-            // OPS-316: the pusher sends "<world>.<group space name>"; a bubble is keyed without the prefix.
-            const localSpaceName = proximityGroupSpaceName(joinSpaceMessage.spaceName, joinSpaceMessage.world);
-            const recordingTarget = (): "bubble" | "meeting_room" | undefined => {
-                if (localSpaceName === undefined) return undefined;
-                if (this.proximityGroups.has(localSpaceName)) return "bubble";
-                return this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName)?.area ? "meeting_room" : undefined;
-            };
-            const initialTarget = recordingTarget();
-            const isVerifiedMember = (uuid: string): boolean => {
-                if (recordingTarget() === "bubble") {
-                    return (
-                        (localSpaceName !== undefined &&
-                            this.proximityGroups
-                                .get(localSpaceName)
-                                ?.getUsers()
-                                .some((member) => member.uuid === uuid && member.isLogged && !member.disconnected)) ??
-                        false
-                    );
-                }
-                if (recordingTarget() !== "meeting_room") return false;
-                // Re-read the room and its map each time: the area can be edited or the room unloaded.
-                const current = this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName);
-                return (
-                    current?.room !== undefined &&
-                    isVerifiedMeetingRoomMember(current.room.getUsersByUuid(uuid), current.area)
+            let initialization = this.spaceInitializations.get(joinSpaceMessage.spaceName);
+            if (!initialization) {
+                initialization = this.createSpace(
+                    joinSpaceMessage as JoinSpaceMessage & { filterType: Exclude<FilterType, FilterType.UNRECOGNIZED> },
                 );
-            };
-            space = new Space(
-                joinSpaceMessage.spaceName,
-                joinSpaceMessage.filterType,
-                eventProcessor,
-                joinSpaceMessage.propertiesToSync,
-                joinSpaceMessage.world,
-                undefined,
-                isVerifiedMember,
-                recordingTarget,
-                Boolean(schedule),
-                // Re-resolved when each recording starts: a space can outlive or predate a reservation.
-                () => this.resolveRecordingSchedule(joinSpaceMessage),
-                initialTarget !== "bubble" &&
-                    this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName)?.mapUnavailable === true,
-            );
-            this.spaces.set(joinSpaceMessage.spaceName, space);
-            clientEventsEmitter.newSpaceSubject.next(space);
+                this.spaceInitializations.set(joinSpaceMessage.spaceName, initialization);
+                initialization.then(
+                    () => this.spaceInitializations.delete(joinSpaceMessage.spaceName),
+                    () => this.spaceInitializations.delete(joinSpaceMessage.spaceName),
+                );
+            }
+            space = await initialization;
         }
 
         if (space.filterType !== joinSpaceMessage.filterType) {
@@ -1510,6 +1480,62 @@ export class SocketManager {
             pusher.unwatchSpace(space.name);
             throw e;
         }
+    }
+
+    private async createSpace(
+        joinSpaceMessage: JoinSpaceMessage & { filterType: Exclude<FilterType, FilterType.UNRECOGNIZED> },
+    ): Promise<Space> {
+        // Re-check after another pusher's initialization has completed.
+        const existing = this.spaces.get(joinSpaceMessage.spaceName);
+        if (existing) return existing;
+        const schedule = await this.resolveRecordingSchedule(joinSpaceMessage);
+        const createdDuringScheduleLookup = this.spaces.get(joinSpaceMessage.spaceName);
+        if (createdDuringScheduleLookup) return createdDuringScheduleLookup;
+        // OPS-316: the pusher sends "<world>.<group space name>"; a bubble is keyed without the prefix.
+        const localSpaceName = proximityGroupSpaceName(joinSpaceMessage.spaceName, joinSpaceMessage.world);
+        const recordingTarget = (): "bubble" | "meeting_room" | undefined => {
+            if (localSpaceName === undefined) return undefined;
+            if (this.proximityGroups.has(localSpaceName)) return "bubble";
+            return this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName)?.area ? "meeting_room" : undefined;
+        };
+        const initialTarget = recordingTarget();
+        const isVerifiedMember = (uuid: string): boolean => {
+            if (recordingTarget() === "bubble") {
+                return (
+                    (localSpaceName !== undefined &&
+                        this.proximityGroups
+                            .get(localSpaceName)
+                            ?.getUsers()
+                            .some((member) => member.uuid === uuid && member.isLogged && !member.disconnected)) ??
+                    false
+                );
+            }
+            if (recordingTarget() !== "meeting_room") return false;
+            // Re-read the room and its map each time: the area can be edited or the room unloaded.
+            const current = this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName);
+            return (
+                current?.room !== undefined &&
+                isVerifiedMeetingRoomMember(current.room.getUsersByUuid(uuid), current.area)
+            );
+        };
+        const space = new Space(
+            joinSpaceMessage.spaceName,
+            joinSpaceMessage.filterType,
+            eventProcessor,
+            joinSpaceMessage.propertiesToSync,
+            joinSpaceMessage.world,
+            undefined,
+            isVerifiedMember,
+            recordingTarget,
+            Boolean(schedule),
+            // Re-resolved when each recording starts: a space can outlive or predate a reservation.
+            () => this.resolveRecordingSchedule(joinSpaceMessage),
+            initialTarget !== "bubble" &&
+                this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName)?.mapUnavailable === true,
+        );
+        this.spaces.set(joinSpaceMessage.spaceName, space);
+        clientEventsEmitter.newSpaceSubject.next(space);
+        return space;
     }
 
     /**
