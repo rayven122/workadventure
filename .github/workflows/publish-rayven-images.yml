@@ -1,0 +1,76 @@
+name: WorkAdventure images for RAYVEN
+
+# OPS-275: build the RAYVEN back and play images from the deployment branch
+# (rayven-v1.32.6) and from OPS-275 work branches for the staging check.
+# Tags are immutable commit SHAs; rayven-infra pins them by digest.
+on:
+  push:
+    branches:
+      - rayven-v1.32.6
+      - "codex/ops-275-**"
+  workflow_dispatch:
+
+concurrency:
+  group: rayven-images-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    name: Build and publish ${{ matrix.service }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [back, play]
+    steps:
+      - name: Check out the immutable source revision
+        uses: actions/checkout@v5
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish the image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.service }}/Dockerfile
+          # The dev k3s nodes are amd64 only.
+          platforms: linux/amd64
+          push: true
+          provenance: true
+          sbom: true
+          build-args: |
+            NODE_OPTIONS=--max-old-space-size=12288
+          # The play build reads Sentry settings from build secrets; RAYVEN does not upload source maps.
+          secrets: |
+            SENTRY_RELEASE=
+            SENTRY_URL=
+            SENTRY_AUTH_TOKEN=
+            SENTRY_ORG=
+            SENTRY_PROJECT=
+            SENTRY_ENVIRONMENT=
+          tags: |
+            ghcr.io/rayven122/workadventure-${{ matrix.service }}:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/rayven122/workadventure
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Record the immutable deployment reference
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          echo "image=ghcr.io/rayven122/workadventure-${SERVICE}:sha-${GITHUB_SHA}@${DIGEST}" >> "$GITHUB_STEP_SUMMARY"

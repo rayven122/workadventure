@@ -28,7 +28,7 @@ export interface ICommunicationState<T extends ICommunicationStrategy> {
 }
 
 export interface IRecordableState<T extends IRecordableStrategy> extends ICommunicationState<T> {
-    handleStartRecording(user: SpaceUser, recordingSessionId: string): Promise<RecordingStartInfo>;
+    handleStartRecording(user: SpaceUser, recordingSessionId: string, audioOnly?: boolean): Promise<RecordingStartInfo>;
     handleStopRecording(egressId?: string): Promise<void>;
     handleLivekitWebhook(
         rawBody: Buffer | Uint8Array,

@@ -8,6 +8,7 @@ import {
 } from "@workadventure/messages";
 import type { InitialStateFactory } from "../src/Model/CommunicationManager";
 import { CommunicationManager } from "../src/Model/CommunicationManager";
+import { AutomaticAudioLifecycle } from "../src/Model/AutomaticAudioLifecycle";
 import { CommunicationType } from "../src/Model/Types/CommunicationTypes";
 import type { ICommunicationSpace } from "../src/Model/Interfaces/ICommunicationSpace";
 import type { ICommunicationState } from "../src/Model/Interfaces/ICommunicationState";
@@ -79,6 +80,7 @@ describe("CommunicationManager", () => {
 
     const createRecordingManager = (): IRecordingManager & { mocks: Record<string, ReturnType<typeof vi.fn>> } => {
         const mocks = {
+            approveRecordingFor: vi.fn(),
             getRecordingState: vi.fn().mockReturnValue({ isRecording: false, recorder: null, status: "idle" }),
             startRecording: vi.fn().mockResolvedValue(undefined),
             stopRecording: vi.fn().mockResolvedValue(undefined),
@@ -94,6 +96,7 @@ describe("CommunicationManager", () => {
         };
 
         return {
+            approveRecordingFor: mocks.approveRecordingFor,
             getRecordingState: mocks.getRecordingState,
             startRecording: mocks.startRecording,
             stopRecording: mocks.stopRecording,
@@ -241,6 +244,87 @@ describe("CommunicationManager", () => {
     });
 
     describe("handleUserAdded", () => {
+        it("reconciles authenticated membership on join and leave when a driver is explicitly supplied", async () => {
+            const driver = { start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined) };
+            const manager = new CommunicationManager(createSpace(), {
+                userRegistry: new UserRegistry(),
+                lifecycleManager: createLifecycleManager(createState(CommunicationType.WEBRTC)),
+                policy: createPolicy(false),
+                automaticAudio: {
+                    lifecycle: new AutomaticAudioLifecycle(driver),
+                    authenticatedSubject: (id) => new Map([["user_1", "user:a"], ["user_2", "user:b"]]).get(id),
+                    authenticatedEmail: (id) => new Map([["user_1", "a@example.test"], ["user_2", "b@example.test"]]).get(id),
+                },
+            });
+            const first = createSpaceUser("user_1");
+            const second = createSpaceUser("user_2");
+            await manager.handleUserAdded(first);
+            await manager.handleUserAdded(second);
+            await vi.waitFor(() => expect(driver.start).toHaveBeenCalledTimes(1));
+            await manager.handleUserDeleted(second);
+            await vi.waitFor(() => expect(driver.stop).toHaveBeenCalledWith({ quarantine: true }));
+        });
+        it("reports why a space is not recorded, once per reason", async () => {
+            const reportSkip = vi.fn();
+            const subjects = new Map([["user_1", "user:a"]]);
+            const manager = new CommunicationManager(createSpace(), {
+                userRegistry: new UserRegistry(),
+                lifecycleManager: createLifecycleManager(createState(CommunicationType.WEBRTC)),
+                policy: createPolicy(false),
+                automaticAudio: {
+                    lifecycle: new AutomaticAudioLifecycle({
+                        start: vi.fn().mockRejectedValue(new Error("egress_failed")),
+                        stop: vi.fn().mockResolvedValue(undefined),
+                    }),
+                    authenticatedSubject: (id) => subjects.get(id),
+                    authenticatedEmail: (id) => new Map([["user_1", "a@example.test"], ["guest", "b@example.test"]]).get(id),
+                    reportSkip,
+                },
+            });
+            await manager.handleUserAdded(createSpaceUser("user_1"));
+            expect(reportSkip).toHaveBeenCalledWith("single_participant");
+            await manager.handleUserAdded(createSpaceUser("guest"));
+            expect(reportSkip).toHaveBeenCalledWith("unverified_participant");
+            subjects.set("guest", "user:b");
+            manager.handleAutomaticIdentityChanged();
+            await vi.waitFor(() => expect(reportSkip).toHaveBeenCalledWith("start_failed"));
+            manager.handleAutomaticIdentityChanged();
+            await vi.waitFor(() => expect(reportSkip).toHaveBeenCalledWith("previous_failure"));
+        });
+        it("observes authenticated join and leave snapshots for quarantined recordings", async () => {
+            const observeMembers = vi.fn();
+            const manager = new CommunicationManager(createSpace(), {
+                userRegistry: new UserRegistry(),
+                lifecycleManager: createLifecycleManager(createState(CommunicationType.WEBRTC)),
+                policy: createPolicy(false),
+                automaticAudio: {
+                    lifecycle: new AutomaticAudioLifecycle({ start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined) }),
+                    authenticatedSubject: (id) => id === "user_1" ? "user:a" : undefined,
+                    authenticatedEmail: () => "a@example.test",
+                    observeMembers,
+                },
+            });
+            const user = createSpaceUser("user_1");
+            await manager.handleUserAdded(user);
+            await manager.handleUserDeleted(user);
+            expect(observeMembers).toHaveBeenNthCalledWith(1, [{ spaceUserId: "user_1", subject: "user:a", email: "a@example.test" }]);
+            expect(observeMembers).toHaveBeenNthCalledWith(2, []);
+        });
+        it("passes only opaque member ids to the membership diagnostic", async () => {
+            const observeMembershipState = vi.fn();
+            const manager = new CommunicationManager(createSpace(), {
+                userRegistry: new UserRegistry(),
+                lifecycleManager: createLifecycleManager(createState(CommunicationType.WEBRTC)),
+                policy: createPolicy(false),
+                automaticAudio: {
+                    lifecycle: new AutomaticAudioLifecycle({ start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined) }),
+                    authenticatedSubject: () => undefined,
+                    observeMembershipState,
+                },
+            });
+            await manager.handleUserAdded(createSpaceUser("user_1"));
+            expect(observeMembershipState).toHaveBeenCalledWith(["user_1"]);
+        });
         it("should add user to registry when user is added", async () => {
             const space = createSpace();
             const userRegistry = new UserRegistry();

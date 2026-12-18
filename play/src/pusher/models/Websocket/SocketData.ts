@@ -33,6 +33,8 @@ export type ConnectingSocketData = {
     userId?: number; // User Id served by the back
     userUuid: string; // Admin UUID
     isLogged: boolean;
+    authenticatedSubject?: string;
+    authenticatedEmail?: string;
     ipAddress: string;
     characterTextures: CharacterTextureMessage[];
     companionTexture?: CompanionTextureMessage;

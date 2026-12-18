@@ -29,6 +29,7 @@ import type { SpaceUserExtended } from "../SpaceInterface";
 /* eslint @typescript-eslint/unbound-method: 0 */
 
 class MockRoomConnection implements RoomConnectionForSpacesInterface {
+    public approveRecordingConsent = vi.fn();
     public closed = false;
     public initSpaceUsersMessageStream = new Subject<InitSpaceUsersMessage>();
     public addSpaceUserMessageStream = new Subject<AddSpaceUserMessage>();

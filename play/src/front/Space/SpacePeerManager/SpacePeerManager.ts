@@ -23,6 +23,7 @@ import LL, { locale } from "../../../i18n/i18n-svelte";
 import { gameManager } from "../../Phaser/Game/GameManager";
 import type { Streamable } from "../Streamable";
 import { deriveSwitchStore } from "../../Stores/InterruptorStore";
+import { AutomaticAudioPublisher } from "../../Livekit/AutomaticAudioPublisher";
 import { DefaultCommunicationState } from "./DefaultCommunicationState";
 import { CommunicationMessageType } from "./CommunicationMessageType";
 import { WebRTCState } from "./WebRTCState";
@@ -114,6 +115,8 @@ export interface PeerFactoryInterface {
     ): SimplePeerConnectionInterface;
 }
 export class SpacePeerManager {
+    private readonly automaticAudioPublisher: AutomaticAudioPublisher;
+    private automaticScreenUnsubscribe: Unsubscriber | undefined;
     private unsubscribes: Unsubscriber[] = [];
 
     private _communicationState: ICommunicationState;
@@ -161,11 +164,49 @@ export class SpacePeerManager {
         private _recordingStore = recordingStore,
     ) {
         this._communicationState = new DefaultCommunicationState();
+        // OPS-275: while this browser sends to a recording room, show the existing recording
+        // indicator under a key the manual-recording metadata never writes.
+        const automaticRecordingKey = `automatic:${this.space.getName()}`;
+        this.automaticAudioPublisher = new AutomaticAudioPublisher(undefined, (active) => {
+            this._recordingStore.setRecordingState(
+                automaticRecordingKey,
+                active ? "recording" : "idle",
+                false,
+                null,
+                null,
+            );
+        });
+
+        this.rxJsUnsubscribers.push(
+            this.space
+                .observePrivateEvent(CommunicationMessageType.AUTOMATIC_AUDIO_INVITATION_MESSAGE)
+                .subscribe((message) => {
+                    const { recordingId, serverUrl, token, iceServers } = message.automaticAudioInvitationMessage;
+                    this.automaticAudioPublisher.start(recordingId, serverUrl, token, iceServers).catch(() => {
+                        console.error("automatic_audio_publisher_start_failed");
+                        // OPS-290: tell the person their voice and video are not being recorded.
+                        this._recordingStore.showAutomaticRecordingUnavailable();
+                    });
+                }),
+            this.space
+                .observePrivateEvent(CommunicationMessageType.AUTOMATIC_AUDIO_DISCONNECT_MESSAGE)
+                .subscribe((message) => {
+                    this.automaticAudioPublisher
+                        .stop(message.automaticAudioDisconnectMessage.recordingId)
+                        .catch(() => console.error("automatic_audio_publisher_stop_failed"));
+                }),
+        );
 
         this._effectiveScreenSharingLocalStreamStore = deriveSwitchStore(
             _screenSharingLocalStreamStore,
             this.space.shouldPublishScreenShareStore,
         );
+        // Only the screen share the user is already showing to this space may be recorded.
+        this.automaticScreenUnsubscribe = this._effectiveScreenSharingLocalStreamStore.subscribe((state) => {
+            this.automaticAudioPublisher
+                .updateScreen(state?.type === "success" ? state.stream : undefined)
+                .catch(() => console.error("automatic_audio_publisher_update_failed"));
+        });
 
         this.rxJsUnsubscribers.push(
             this.space.observePrivateEvent(CommunicationMessageType.SWITCH_MESSAGE).subscribe((message) => {
@@ -517,6 +558,9 @@ export class SpacePeerManager {
     }
 
     destroy(): void {
+        this.automaticScreenUnsubscribe?.();
+        this.automaticScreenUnsubscribe = undefined;
+        this.automaticAudioPublisher.destroy().catch(() => console.error("automatic_audio_publisher_stop_failed"));
         if (this._toFinalizeState) {
             this._toFinalizeState.destroy();
         }
@@ -600,6 +644,9 @@ export class SpacePeerManager {
 
     dispatchStream(mediaStream: MediaStream): void {
         this.currentMediaStream = mediaStream;
+        this.automaticAudioPublisher
+            .updateStream(mediaStream)
+            .catch(() => console.error("automatic_audio_publisher_update_failed"));
         this._communicationState.dispatchStream(mediaStream);
     }
 

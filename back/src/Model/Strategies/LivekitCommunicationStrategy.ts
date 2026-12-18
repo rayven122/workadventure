@@ -7,6 +7,8 @@ import * as Sentry from "@sentry/node";
 import type { ICommunicationSpace } from "../Interfaces/ICommunicationSpace";
 import type { IRecordableStrategy } from "../Interfaces/ICommunicationStrategy";
 import type { LiveKitService, RecordingStartInfo } from "../Services/LivekitService";
+import { withRecordingOperationLock } from "../RecordingOperationLock";
+import { stopAndConfirmEgress } from "../Services/StopAndConfirmEgress";
 
 export class LivekitCommunicationStrategy implements IRecordableStrategy {
     private usersReady: Set<string> = new Set();
@@ -229,6 +231,25 @@ export class LivekitCommunicationStrategy implements IRecordableStrategy {
     }
 
     private async sendLivekitInvitationMessage(user: SpaceUser): Promise<void> {
+        if (process.env.RAYVEN_RECORDING_CONSENT_REQUIRED === "true") {
+            return withRecordingOperationLock(this.space, () => this.sendGuardedInvitation(user));
+        }
+        return this.sendInvitation(user);
+    }
+
+    private async sendGuardedInvitation(user: SpaceUser): Promise<void> {
+        if (this.space.getRecordingState().isRecording) {
+            const egressId = this.space.getRecordingEgressId?.();
+            if (!egressId) throw new Error("Media admission blocked: recording identity is unknown");
+            await stopAndConfirmEgress(
+                () => this.space.stopRecordingByServer(),
+                () => this.livekitService.confirmRecordingStopped(egressId, this.space.getSpaceName()),
+            );
+        }
+        return this.sendInvitation(user);
+    }
+
+    private async sendInvitation(user: SpaceUser): Promise<void> {
         const token = await this.livekitService.generateToken(this.space.getSpaceName(), user);
 
         this.space.dispatchPrivateEvent({
@@ -274,7 +295,11 @@ export class LivekitCommunicationStrategy implements IRecordableStrategy {
             Sentry.captureException(error);
         });
     }
-    async startRecording(user: SpaceUser, recordingSessionId: string): Promise<RecordingStartInfo> {
+    async startRecording(
+        user: SpaceUser,
+        recordingSessionId: string,
+        audioOnly?: boolean,
+    ): Promise<RecordingStartInfo> {
         if (!this.createRoomPromise) {
             console.warn("Room not created yet");
             Sentry.captureMessage("[LivekitCommunicationStrategy] Room not created yet when starting recording");
@@ -282,6 +307,15 @@ export class LivekitCommunicationStrategy implements IRecordableStrategy {
         }
 
         await this.createRoomPromise;
+        if (audioOnly)
+            return await this.livekitService.startRecording(
+                this.space.getSpaceName(),
+                user,
+                user.uuid,
+                recordingSessionId,
+                undefined,
+                true,
+            );
         return await this.livekitService.startRecording(this.space.getSpaceName(), user, user.uuid, recordingSessionId);
     }
     async stopRecording(egressId?: string): Promise<void> {

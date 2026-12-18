@@ -437,6 +437,8 @@ export class IoSocketController {
                         userId: undefined,
                         userUuid: userData.userUuid,
                         isLogged,
+                        authenticatedSubject: tokenData?.authenticatedSubject,
+                        authenticatedEmail: tokenData?.authenticatedEmail,
                         ipAddress,
                         characterTextures,
                         companionTexture,
@@ -890,6 +892,22 @@ export class IoSocketController {
                                                 };
                                                 this.sendAnswerMessage(socket, answerMessage);
                                             }
+                                            break;
+                                        }
+                                        case "approveRecordingConsentQuery": {
+                                            const localSpaceName =
+                                                message.message.queryMessage.query.approveRecordingConsentQuery
+                                                    .spaceName;
+                                            const worldSpaceName = `${userData.world}.${localSpaceName}`;
+                                            await socketManager.handleApproveRecordingConsent(socket, worldSpaceName, {
+                                                signal: abortController.signal,
+                                            });
+                                            answerMessage.answer = {
+                                                $case: "approveRecordingConsentAnswer",
+                                                approveRecordingConsentAnswer: {},
+                                            };
+                                            this.sendAnswerMessage(socket, answerMessage);
+                                            userData.queryAbortControllers.delete(message.message.queryMessage.id);
                                             break;
                                         }
                                         case "startRecordingQuery": {

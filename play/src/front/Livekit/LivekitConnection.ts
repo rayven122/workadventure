@@ -22,7 +22,7 @@ export class LivekitConnection {
     private readonly unsubscribers: Subscription[] = [];
     private livekitRoom: LiveKitRoom | undefined;
     private shutdownAbortController: AbortController | undefined;
-    private streamToDispatch: MediaStream | undefined;
+    private latestStream: MediaStream | undefined;
     constructor(
         private space: SpaceInterface,
         private _streamableSubjects: StreamableSubjects,
@@ -55,23 +55,27 @@ export class LivekitConnection {
         this.unsubscribers.push(
             this.space.observePrivateEvent(CommunicationMessageType.LIVEKIT_INVITATION_MESSAGE).subscribe((message) => {
                 if (this.shutdownAbortController) {
-                    console.error("Livekit invitation already triggered for this LivekitState");
-                    Sentry.captureException(new Error("Livekit invitation already triggered for this LivekitState"));
                     this.shutdownAbortController.abort();
+                    // Abort prevents further async work, but does not disconnect
+                    // an already joined room. Do not leave the old room active.
+                    this.livekitRoom?.destroy();
+                    this.livekitRoom = undefined;
                 }
                 this.shutdownAbortController = new AbortController();
+                const controller = this.shutdownAbortController;
                 const serverUrl = message.livekitInvitationMessage.serverUrl;
                 const token = message.livekitInvitationMessage.token;
 
-                const room = this.createLivekitRoom(serverUrl, token, this.shutdownAbortController.signal);
+                const room = this.createLivekitRoom(serverUrl, token, controller.signal);
 
                 (async () => {
                     await room.prepareConnection();
+                    if (controller.signal.aborted) return;
                     await room.joinRoom();
-                    if (this.streamToDispatch) {
-                        await this.dispatchStream(this.streamToDispatch);
+                    if (controller.signal.aborted) return;
+                    if (this.latestStream) {
+                        await this.dispatchStream(this.latestStream);
                     }
-                    this.streamToDispatch = undefined;
                 })().catch((err) => {
                     if (err instanceof ConnectionError && err.message === "Client initiated disconnect") {
                         // This error is triggered when the "destroy" method is called before Livekit connection completes.
@@ -101,8 +105,8 @@ export class LivekitConnection {
     }
 
     async dispatchStream(mediaStream: MediaStream): Promise<void> {
+        this.latestStream = mediaStream;
         if (!this.livekitRoom) {
-            this.streamToDispatch = mediaStream;
             return;
         }
 

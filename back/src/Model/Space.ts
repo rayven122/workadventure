@@ -19,6 +19,7 @@ import {
 } from "@workadventure/messages";
 import Debug from "debug";
 import { asError } from "catch-unknown";
+import { LIVEKIT_API_KEY, LIVEKIT_API_SECRET, LIVEKIT_HOST, PLAY_URL } from "../Enum/EnvironmentVariable";
 import { clientEventsEmitter } from "../Services/ClientEventsEmitter";
 import type { CustomJsonReplacerInterface } from "./CustomJsonReplacerInterface";
 import type { SpacesWatcher } from "./SpacesWatcher";
@@ -28,6 +29,42 @@ import type { ICommunicationManager } from "./Interfaces/ICommunicationManager";
 import type { ICommunicationSpace } from "./Interfaces/ICommunicationSpace";
 import type { ManagedRecordingState } from "./RecordingManager";
 import { metadataProcessor } from "./MetadataProcessorInit";
+import { DedicatedAudioRoomDriver } from "./DedicatedAudioRoomDriver";
+import { automaticAudioFrontendUrl } from "./AutomaticAudioFrontendUrl";
+import { createAutomaticAudioTransfer } from "./AutomaticAudioStorage";
+import { createCloudflareTurn, type AutomaticTurnIssuer } from "./CloudflareTurn";
+import { AutomaticAudioLifecycle } from "./AutomaticAudioLifecycle";
+import { AutomaticAudioJournal, type RecordingSchedule } from "./AutomaticAudioJournal";
+import { RecordingMembershipHistory } from "./RecordingMembershipHistory";
+import { JournaledAudioDriver } from "./JournaledAudioDriver";
+import { automaticMediaTemplate, automaticVideoEnabled, LiveKitService } from "./Services/LivekitService";
+import { RecordingSkipLog, type RecordingSkipReason, type RecordingTarget } from "./RecordingSkipLog";
+
+/** Setting codes (environment variable names or a short group name) that block automatic recording. */
+export function automaticAudioMissingSettings(state: {
+    scheduled: boolean;
+    turnValid: boolean;
+    journal: boolean;
+    livekit: boolean;
+    playUrl: boolean;
+    frontendUrl: boolean;
+    transfer: boolean;
+    videoTemplate: boolean;
+}): string[] {
+    const missing: string[] = [];
+    if (process.env.RAYVEN_AUTO_AUDIO_ONLY !== "true") missing.push("RAYVEN_AUTO_AUDIO_ONLY");
+    if (process.env.RAYVEN_AUTO_AUDIO_DEDICATED_ROOM !== "true") missing.push("RAYVEN_AUTO_AUDIO_DEDICATED_ROOM");
+    if (!state.scheduled && process.env.RAYVEN_AUTO_AUDIO_UNSCHEDULED_ENABLED !== "true")
+        missing.push("RAYVEN_AUTO_AUDIO_UNSCHEDULED_ENABLED");
+    if (!state.turnValid) missing.push("RAYVEN_AUTO_AUDIO_TURN");
+    if (!state.journal) missing.push("journal");
+    if (!state.livekit) missing.push("livekit");
+    if (!state.playUrl) missing.push("PLAY_URL");
+    if (!state.frontendUrl) missing.push("RAYVEN_AUTO_AUDIO_LIVEKIT_FRONTEND_URL");
+    if (!state.transfer) missing.push("storage");
+    if (!state.videoTemplate) missing.push("RAYVEN_AUTO_MEDIA_TEMPLATE_URL");
+    return missing;
+}
 
 const debug = Debug("space");
 
@@ -39,6 +76,17 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     private metadata: Map<string, unknown>;
     private communicationManager: ICommunicationManager;
     private usersToNotify: Map<SpacesWatcher, Map<string, SpaceUser>>;
+    // Server-only identity; never included in participant broadcasts.
+    private readonly authenticatedSubjects = new Map<string, string>();
+    private readonly authenticatedEmails = new Map<string, string>();
+    // Boolean provenance only, for anonymous aggregate diagnostics. Never log claim values.
+    private readonly recordingIdentitySignals = new Map<
+        string,
+        { subjectPresent: boolean; subjectUserPrefixed: boolean; emailPresent: boolean }
+    >();
+    // This is only a local race detector, not a durable membership proof.
+    private audioMembershipRevision = 0;
+    private audioWatcherRevision = 0;
     // Number of users publishing at least one stream (camera, screen or microphone)
     private _nbPublishers = 0;
     // Number of users (number of users in this space)
@@ -53,17 +101,247 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         private _propertiesToSync: string[],
         public readonly world: string,
         private _spaceUpdatedSubject = clientEventsEmitter.spaceUpdatedSubject,
+        /** True only for a member the back itself proves to be in this bubble or meeting-room area. */
+        private readonly isVerifiedMember: (uuid: string) => boolean = () => false,
+        /** Re-evaluated from server-held room/group state before constructing automatic audio. */
+        recordingTarget: () => RecordingTarget | undefined = () => undefined,
+        isScheduledRecording = false,
+        resolveRecordingSchedule?: () => Promise<RecordingSchedule | undefined>,
+        mapUnavailable = false,
     ) {
         this.name = name;
         this.users = new Map<SpacesWatcher, Map<SpaceUser["spaceUserId"], SpaceUser>>();
         //equivalent of watchers in the pusher
         this.usersToNotify = new Map<SpacesWatcher, Map<SpaceUser["spaceUserId"], SpaceUser>>();
         this.metadata = new Map<string, unknown>();
-        this.communicationManager = new CommunicationManager(this);
+        const journalUrl = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_URL;
+        const journalKey = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_KEY;
+        const journalClientId = process.env.MEETINGS_CF_ACCESS_CLIENT_ID;
+        const journalClientSecret = process.env.MEETINGS_CF_ACCESS_CLIENT_SECRET;
+        const frontendUrl = automaticAudioFrontendUrl(process.env.RAYVEN_AUTO_AUDIO_LIVEKIT_FRONTEND_URL);
+        const transfer = createAutomaticAudioTransfer(process.env);
+        // OPS-294: optional relay for participants outside the office network. A half-set key disables recording.
+        let turn: AutomaticTurnIssuer | undefined;
+        let turnValid = true;
+        try {
+            turn = createCloudflareTurn(process.env);
+        } catch {
+            turnValid = false;
+            console.error("automatic_turn_misconfigured");
+        }
+        const automaticEnabled = process.env.RAYVEN_AUTO_AUDIO_ENABLED === "true";
+        // OPS-275: unscheduled recording is opt-in and always stays admin-only in the ledger.
+        const missingSettings = automaticAudioMissingSettings({
+            scheduled: isScheduledRecording,
+            turnValid,
+            journal: Boolean(journalUrl && journalKey && journalClientId && journalClientSecret),
+            livekit: Boolean(LIVEKIT_HOST && LIVEKIT_API_KEY && LIVEKIT_API_SECRET),
+            playUrl: Boolean(PLAY_URL),
+            frontendUrl: Boolean(frontendUrl),
+            transfer: Boolean(transfer),
+            // OPS-275: a video recording needs the Egress pages for the camera and screen composites.
+            videoTemplate: !automaticVideoEnabled() || Boolean(automaticMediaTemplate("camera")),
+        });
+        const initialRecordingTarget = recordingTarget();
+        const enabled = automaticEnabled && missingSettings.length === 0;
+        const skipLog = new RecordingSkipLog(name, initialRecordingTarget ?? "none");
+        if (automaticEnabled) {
+            // Codes only: never a name, address, meeting title or room URL.
+            if (initialRecordingTarget === undefined) skipLog.report(mapUnavailable ? "map_unavailable" : "not_target");
+            else if (missingSettings.length > 0) skipLog.report("config_missing", missingSettings);
+        }
+        // OPS-316: a bubble that will not be recorded leaves one reason code (no names or addresses).
+        if (initialRecordingTarget === "bubble" && !enabled && automaticEnabled) {
+            console.error("automatic_audio_bubble_disabled");
+        }
+        this.communicationManager = new CommunicationManager(
+            this,
+            enabled
+                ? {
+                      automaticAudioFactory: () => {
+                          if (recordingTarget() === undefined) return undefined;
+                          const host = LIVEKIT_HOST ?? "";
+                          const livekit = new LiveKitService(
+                              host,
+                              LIVEKIT_API_KEY ?? "",
+                              LIVEKIT_API_SECRET ?? "",
+                              frontendUrl ?? "",
+                              PLAY_URL,
+                          );
+                          const authenticatedSubject = (spaceUserId: string) => {
+                              const user = this.getUser(spaceUserId);
+                              if (!user || !this.isVerifiedMember(user.uuid)) return undefined;
+                              return this.getAuthenticatedSubject(spaceUserId);
+                          };
+                          const driver = new DedicatedAudioRoomDriver(
+                              this,
+                              livekit,
+                              (id, subject) => (authenticatedSubject(id) === subject ? this.getUser(id) : undefined),
+                              undefined,
+                              transfer,
+                              turn,
+                          );
+                          let shadowHistory: RecordingMembershipHistory | undefined;
+                          let journaledDriver: JournaledAudioDriver | undefined;
+                          let shadowStart:
+                              | {
+                                    revision: number;
+                                    watcherRevision: number;
+                                    watchers: SpacesWatcher[];
+                                    cursors: { generation: string; next: number }[];
+                                }
+                              | undefined;
+                          const captureShadowBoundary = async () => {
+                              const revision = this.audioMembershipRevision;
+                              const watcherRevision = this.audioWatcherRevision;
+                              const watchers = [...this.users.keys()];
+                              if (watchers.length === 0) throw new Error("membership_shadow_sources_missing");
+                              const cursors = await Promise.all(
+                                  watchers.map((watcher) => watcher.requestShadowBarrier(this.name)),
+                              );
+                              if (
+                                  revision !== this.audioMembershipRevision ||
+                                  watcherRevision !== this.audioWatcherRevision ||
+                                  watchers.length !== this.users.size ||
+                                  watchers.some((watcher) => !this.users.has(watcher))
+                              )
+                                  throw new Error("membership_shadow_topology_changed");
+                              return { revision, watcherRevision, watchers, cursors };
+                          };
+                          return {
+                              authenticatedSubject,
+                              reportSkip: (reason: RecordingSkipReason) => skipLog.report(reason),
+                              observeMembershipState: (spaceUserIds: readonly string[]) => {
+                                  const state = spaceUserIds.reduce(
+                                      (counts, spaceUserId) => {
+                                          const user = this.getUser(spaceUserId);
+                                          const signal = this.recordingIdentitySignals.get(spaceUserId);
+                                          if (user?.isLogged) counts.logged++;
+                                          if (user && this.isVerifiedMember(user.uuid)) counts.verified++;
+                                          if (signal?.subjectPresent) counts.subjectPresent++;
+                                          if (signal?.subjectUserPrefixed) counts.subjectUserPrefixed++;
+                                          if (signal?.emailPresent) counts.emailPresent++;
+                                          return counts;
+                                      },
+                                      {
+                                          members: spaceUserIds.length,
+                                          logged: 0,
+                                          verified: 0,
+                                          subjectPresent: 0,
+                                          subjectUserPrefixed: 0,
+                                          emailPresent: 0,
+                                      },
+                                  );
+                                  skipLog.reportMembershipState(state);
+                              },
+                              observeMembers:
+                                  process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true"
+                                      ? (members) => {
+                                            const observedAt = Math.floor(Date.now() / 1000);
+                                            try {
+                                                shadowHistory?.observe(observedAt, members);
+                                            } catch (error) {
+                                                journaledDriver?.invalidateEvidence();
+                                                throw error;
+                                            } finally {
+                                                journaledDriver?.observeMembers(members, observedAt);
+                                            }
+                                        }
+                                      : undefined,
+                              authenticatedEmail: (id: string) =>
+                                  this.getUser(id) ? this.authenticatedEmails.get(id) : undefined,
+                              lifecycle: new AutomaticAudioLifecycle(
+                                  (journaledDriver = new JournaledAudioDriver(
+                                      driver,
+                                      () =>
+                                          new AutomaticAudioJournal(
+                                              journalUrl ?? "",
+                                              journalKey ?? "",
+                                              this.name,
+                                              fetch,
+                                              undefined,
+                                              {
+                                                  clientId: journalClientId ?? "",
+                                                  clientSecret: journalClientSecret ?? "",
+                                              },
+                                          ),
+                                      () => driver.getEgressId(),
+                                      () => this.audioMembershipRevision,
+                                      () => driver.getTransferred(),
+                                      process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true"
+                                          ? async () => {
+                                                const end = await captureShadowBoundary();
+                                                if (
+                                                    !shadowStart ||
+                                                    !shadowHistory ||
+                                                    end.watcherRevision !== shadowStart.watcherRevision ||
+                                                    end.watchers.length !== shadowStart.watchers.length ||
+                                                    end.watchers.some(
+                                                        (watcher, index) =>
+                                                            watcher !== shadowStart?.watchers[index] ||
+                                                            end.cursors[index]?.generation !==
+                                                                shadowStart.cursors[index]?.generation ||
+                                                            (end.cursors[index]?.next ?? -1) <
+                                                                (shadowStart.cursors[index]?.next ?? -1) + 1,
+                                                    )
+                                                ) {
+                                                    throw new Error("membership_shadow_interval_unproven");
+                                                }
+                                                const artifact = driver.getFinalArtifact();
+                                                if (!artifact) throw new Error("membership_shadow_artifact_missing");
+                                                const intervals = shadowHistory.finish(
+                                                    artifact.startedAt,
+                                                    artifact.endedAt,
+                                                );
+                                                return {
+                                                    startedAt: artifact.startedAt,
+                                                    endedAt: artifact.endedAt,
+                                                    participants: intervals.map(({ subject, joinedAt, leftAt }) => ({
+                                                        subject,
+                                                        joinedAt,
+                                                        leftAt,
+                                                        authenticated: true as const,
+                                                    })),
+                                                };
+                                            }
+                                          : undefined,
+                                      process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true"
+                                          ? async (participants) => {
+                                                shadowStart = undefined;
+                                                shadowHistory = undefined;
+                                                shadowStart = await captureShadowBoundary();
+                                                shadowHistory = new RecordingMembershipHistory(
+                                                    Math.floor(Date.now() / 1000),
+                                                    participants,
+                                                );
+                                            }
+                                          : undefined,
+                                      process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" &&
+                                          process.env.RAYVEN_AUTO_AUDIO_HISTORY_DURING_STOP === "true",
+                                      process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" &&
+                                          process.env.RAYVEN_AUTO_AUDIO_HISTORY_DURING_STOP === "true" &&
+                                          process.env.RAYVEN_AUTO_AUDIO_RECEIPT_ENABLED === "true",
+                                      process.env.RAYVEN_AUTO_AUDIO_RELEASE_ENABLED === "true",
+                                      {
+                                          getTransferredVideo: () => driver.getTransferredVideo(),
+                                          getTransferredScreen: () => driver.getTransferredScreen(),
+                                          getMissingSubjects: () => driver.getMissingSubjects(),
+                                          resolveSchedule: resolveRecordingSchedule,
+                                          allowStage: process.env.RAYVEN_AUTO_AUDIO_RECEIPT_ENABLED === "true",
+                                      },
+                                  )),
+                              ),
+                          };
+                      },
+                  }
+                : {},
+        );
         debug(`${name} => created`);
     }
 
     public addUser(sourceWatcher: SpacesWatcher, spaceUser: SpaceUser): void {
+        this.audioMembershipRevision++;
+        this.assertAdmissionAllowed();
         try {
             const usersList = this.usersList(sourceWatcher);
             usersList.set(spaceUser.spaceUserId, spaceUser);
@@ -107,6 +385,13 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public updateUser(sourceWatcher: SpacesWatcher, spaceUser: SpaceUser, updateMask: string[]) {
+        this.audioMembershipRevision++;
+        if (updateMask.includes("uuid") || updateMask.includes("isLogged")) {
+            this.forgetAuthenticatedIdentity(spaceUser.spaceUserId);
+            this.communicationManager.handleAutomaticIdentityChanged?.();
+        }
+        // A change can turn a previously filtered user into a media publisher.
+        this.assertAdmissionAllowed();
         try {
             const usersList = this.usersList(sourceWatcher);
             const user = usersList.get(spaceUser.spaceUserId);
@@ -205,7 +490,15 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         }
     }
 
+    /** Called when a pusher observes this space again; target proof remains server-side. */
+    public refreshAutomaticRecordingTarget(): void {
+        this.communicationManager.handleAutomaticTargetChanged?.();
+    }
+
     public removeUser(sourceWatcher: SpacesWatcher, spaceUserId: string): void {
+        this.audioMembershipRevision++;
+        // Drop on any removal; ambiguous/reconnected membership must re-authenticate.
+        this.forgetAuthenticatedIdentity(spaceUserId);
         let user: SpaceUser | undefined;
         try {
             const usersList = this.usersList(sourceWatcher);
@@ -301,6 +594,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public addWatcher(watcher: SpacesWatcher) {
+        this.audioMembershipRevision++;
+        this.audioWatcherRevision++;
         this.users.set(watcher, new Map<string, SpaceUser>());
         this.usersToNotify.set(watcher, new Map<string, SpaceUser>());
         debug(`Space ${this.name} => watcher added ${watcher.id}`);
@@ -330,8 +625,12 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public removeWatcher(watcher: SpacesWatcher) {
+        this.audioMembershipRevision++;
+        this.audioWatcherRevision++;
         const spaceUsers = this.users.get(watcher);
         const spaceUsersToNotify = this.usersToNotify.get(watcher);
+
+        for (const userId of spaceUsers?.keys() ?? []) this.forgetAuthenticatedIdentity(userId);
 
         this.users.delete(watcher);
         this.usersToNotify.delete(watcher);
@@ -573,7 +872,21 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public syncUsersFromPusher(watcher: SpacesWatcher, users: SpaceUser[]) {
+        this.audioMembershipRevision++;
+        this.assertAdmissionAllowed();
+        // A resync has no authenticated subjects. Never reuse prior identities.
+        for (const userId of this.users.get(watcher)?.keys() ?? []) this.forgetAuthenticatedIdentity(userId);
+        for (const user of users) this.forgetAuthenticatedIdentity(user.spaceUserId);
+        this.communicationManager.handleAutomaticIdentityChanged?.();
         this.users.set(watcher, new Map<string, SpaceUser>(users.map((user) => [user.spaceUserId, user])));
+    }
+
+    private assertAdmissionAllowed(): void {
+        // The entry path is still synchronous; reject before publishing user state.
+        // No recording may be started until the full consent gate is connected.
+        if (process.env.RAYVEN_RECORDING_CONSENT_REQUIRED === "true" && this.getRecordingState().isRecording) {
+            throw new Error("Space admission blocked while recording is active");
+        }
     }
 
     public async handleQuery(
@@ -597,7 +910,32 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                         throw new Error("Filter type mismatch when adding user to space");
                     }
 
-                    this.addUser(watcher, spaceQueryMessage.query.addSpaceUserQuery.user);
+                    const incoming = spaceQueryMessage.query.addSpaceUserQuery;
+                    const subject = incoming.authenticatedSubject;
+                    const email = incoming.authenticatedEmail;
+                    const user = incoming.user;
+                    if (!user) throw new Error("SpaceQueryMessage has no user");
+                    this.recordingIdentitySignals.set(user.spaceUserId, {
+                        subjectPresent: Boolean(subject),
+                        subjectUserPrefixed: subject?.startsWith("user:") ?? false,
+                        emailPresent: Boolean(email),
+                    });
+                    // Only server-verified OIDC sessions can supply an identity.
+                    // A missing subject is not a person and cannot be recorded.
+                    if (user.isLogged && subject?.startsWith("user:") && subject.length > 5) {
+                        this.authenticatedSubjects.set(user.spaceUserId, subject);
+                        if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+                            this.authenticatedEmails.set(user.spaceUserId, email.toLowerCase());
+                        else this.authenticatedEmails.delete(user.spaceUserId);
+                    } else {
+                        this.forgetAuthenticatedIdentity(user.spaceUserId);
+                    }
+                    try {
+                        this.addUser(watcher, user);
+                    } catch (error) {
+                        this.forgetAuthenticatedIdentity(user.spaceUserId);
+                        throw error;
+                    }
                     this._spaceUpdatedSubject.next(this);
                     return {
                         answer: {
@@ -619,6 +957,15 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                                 spaceUserId: spaceQueryMessage.query.removeSpaceUserQuery.spaceUserId,
                             },
                         },
+                    };
+                }
+                case "approveSpaceRecordingConsentQuery": {
+                    const { spaceUserId, userUuid } = spaceQueryMessage.query.approveSpaceRecordingConsentQuery;
+                    const user = this.getUser(spaceUserId);
+                    if (!user || !userUuid || user.uuid !== userUuid) throw new Error("Participant not in space");
+                    this.communicationManager.approveRecordingFor(user);
+                    return {
+                        answer: { $case: "approveSpaceRecordingConsentAnswer", approveSpaceRecordingConsentAnswer: {} },
                     };
                 }
                 case "startSpaceRecordingQuery": {
@@ -705,6 +1052,17 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             .find((user: SpaceUser) => user.spaceUserId === spaceUserId);
     }
 
+    private forgetAuthenticatedIdentity(id: string): void {
+        this.authenticatedSubjects.delete(id);
+        this.authenticatedEmails.delete(id);
+        this.recordingIdentitySignals.delete(id);
+    }
+
+    /** Identity is available only while the authenticated user remains present. */
+    public getAuthenticatedSubject(spaceUserId: string): string | undefined {
+        return this.getUser(spaceUserId) ? this.authenticatedSubjects.get(spaceUserId) : undefined;
+    }
+
     public getSpaceName(): string {
         return this.name;
     }
@@ -758,6 +1116,9 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
     public getRecordingState(): ManagedRecordingState {
         return this.communicationManager.getRecordingState();
+    }
+    public getRecordingEgressId(): string | undefined {
+        return this.communicationManager.getRecordingEgressId?.();
     }
     public destroy() {
         this.communicationManager.destroy();

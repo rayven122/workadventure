@@ -14,6 +14,7 @@ import { Subject } from "rxjs";
 import type { RoomConnectionForSpacesInterface } from "../SpaceRegistry/SpaceRegistry";
 
 export class MockRoomConnectionForSpaces implements RoomConnectionForSpacesInterface {
+    public approveRecordingConsent = vi.fn();
     public closed = false;
     public initSpaceUsersMessageStream = new Subject<InitSpaceUsersMessage>();
     public addSpaceUserMessageStream = new Subject<AddSpaceUserMessage>();

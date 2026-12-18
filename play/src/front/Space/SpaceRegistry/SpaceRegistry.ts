@@ -33,6 +33,7 @@ export type RoomConnectionForSpacesInterface = Pick<
     | "emitLeaveSpace"
     | "emitJoinSpace"
     | "startRecording"
+    | "approveRecordingConsent"
     | "stopRecording"
     | "emitUpdateSpaceMetadata"
     | "emitUpdateSpaceUserMessage"

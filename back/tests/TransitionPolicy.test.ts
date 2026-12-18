@@ -12,6 +12,7 @@ describe("TransitionPolicy", () => {
 
     // Mock recording manager that is not recording by default
     const createRecordingManager = (isRecording = false): IRecordingManager => ({
+        approveRecordingFor: () => undefined,
         getRecordingState: () => ({
             isRecording,
             recorder: null,

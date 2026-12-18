@@ -64,6 +64,7 @@ export interface SpaceInterface {
     emitUpdateUser(spaceUser: SpaceUserUpdate): void;
     emitUpdateSpaceMetadata(metadata: Map<string, unknown>): void;
     startRecording(): Promise<void>;
+    approveRecordingConsent(): Promise<void>;
     stopRecording(): Promise<void>;
     watchSpaceMetadata(): Observable<UpdateSpaceMetadataMessage>;
     watchInitSpaceUsersMessage(): Observable<InitSpaceUsersMessage>;

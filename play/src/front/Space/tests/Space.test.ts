@@ -14,6 +14,25 @@ import type { StreamableSubjects } from "../SpacePeerManager/SpacePeerManager";
 import type { PeerStatus } from "../../WebRtc/RemotePeer";
 import { notificationPlayingStore } from "../../Stores/NotificationStore";
 
+const audioRecordingMocks = vi.hoisted(() => ({
+    start: vi.fn().mockResolvedValue(undefined),
+    stop: vi.fn().mockResolvedValue(undefined),
+    updateStream: vi.fn().mockResolvedValue(undefined),
+    destroy: vi.fn().mockResolvedValue(undefined),
+    peerDispatch: vi.fn(),
+    peerDestroy: vi.fn(),
+}));
+
+vi.mock("../../Livekit/AutomaticAudioPublisher", () => ({
+    AutomaticAudioPublisher: class {
+        start = audioRecordingMocks.start;
+        stop = audioRecordingMocks.stop;
+        updateStream = audioRecordingMocks.updateStream;
+        updateScreen = vi.fn().mockResolvedValue(undefined);
+        destroy = audioRecordingMocks.destroy;
+    },
+}));
+
 // Mock the entire GameManager module
 vi.mock("../../Phaser/Game/GameManager", () => ({
     gameManager: {
@@ -28,10 +47,14 @@ vi.mock("../../Phaser/Game/GameManager", () => ({
 
 // Mock SimplePeer
 vi.mock("../../WebRtc/SimplePeer", () => ({
-    SimplePeer: vi.fn().mockImplementation(() => ({
-        closeAllConnections: vi.fn(),
-        destroy: vi.fn(),
-    })),
+    SimplePeer: vi.fn().mockImplementation(function () {
+        return {
+            closeAllConnections: vi.fn(),
+            dispatchStream: audioRecordingMocks.peerDispatch,
+            shutdown: vi.fn(),
+            destroy: audioRecordingMocks.peerDestroy,
+        };
+    }),
 }));
 
 vi.mock("../../Stores/ScreenSharingStore", () => {
@@ -101,6 +124,7 @@ const defaultRoomConnectionMock = {
     emitLeaveSpace: vi.fn(),
     emitAddSpaceFilter: vi.fn(),
     emitRemoveSpaceFilter: vi.fn(),
+    emitUpdateSpaceUserMessage: vi.fn(),
     startRecording: startRecordingSpy,
     stopRecording: stopRecordingSpy,
 } as unknown as RoomConnection;
@@ -186,6 +210,74 @@ describe("Space test", () => {
         recordingStore.reset();
         vi.useRealTimers();
         vi.clearAllMocks();
+    });
+
+    it("preserves the WebRTC conversation while the independent audio recorder starts and stops", async () => {
+        const space = await Space.create(
+            "recording-test",
+            FilterType.ALL_USERS,
+            defaultRoomConnectionMock,
+            defaultPropertiesToSync,
+            signal,
+            { metadata: new Map() },
+        );
+        const send = (event: unknown) =>
+            space.dispatchPrivateMessage({
+                spaceName: "recording-test",
+                sender: createSpaceUser({ spaceUserId: "user" }),
+                spaceEvent: { event },
+            } as never);
+        send({ $case: "switchMessage", switchMessage: { strategy: "WEBRTC" } });
+        const stream = {} as MediaStream;
+        space.spacePeerManager.dispatchStream(stream);
+        send({
+            $case: "automaticAudioInvitationMessage",
+            automaticAudioInvitationMessage: {
+                recordingId: "id",
+                serverUrl: "wss://example.test",
+                token: "token",
+                iceServers: [],
+            },
+        });
+        send({ $case: "automaticAudioDisconnectMessage", automaticAudioDisconnectMessage: { recordingId: "id" } });
+        expect(audioRecordingMocks.peerDispatch).toHaveBeenCalledWith(stream);
+        expect(audioRecordingMocks.start).toHaveBeenCalledWith("id", "wss://example.test", "token", []);
+        expect(audioRecordingMocks.stop).toHaveBeenCalledWith("id");
+        expect(audioRecordingMocks.peerDestroy).not.toHaveBeenCalled();
+        space.spacePeerManager.destroy();
+    });
+
+    it("tells the person when this browser cannot join the recording room (OPS-290)", async () => {
+        const unavailable = vi
+            .spyOn(recordingStore, "showAutomaticRecordingUnavailable")
+            .mockImplementation(() => undefined);
+        const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+        audioRecordingMocks.start.mockRejectedValueOnce(new Error("could not connect"));
+        const space = await Space.create(
+            "recording-unavailable-test",
+            FilterType.ALL_USERS,
+            defaultRoomConnectionMock,
+            defaultPropertiesToSync,
+            signal,
+            { metadata: new Map() },
+        );
+        space.dispatchPrivateMessage({
+            spaceName: "recording-unavailable-test",
+            sender: createSpaceUser({ spaceUserId: "user" }),
+            spaceEvent: {
+                event: {
+                    $case: "automaticAudioInvitationMessage",
+                    automaticAudioInvitationMessage: {
+                        recordingId: "id",
+                        serverUrl: "wss://example.test",
+                        token: "token",
+                    },
+                },
+            },
+        } as never);
+        await vi.waitFor(() => expect(unavailable).toHaveBeenCalledOnce());
+        expect(error).toHaveBeenCalledWith("automatic_audio_publisher_start_failed");
+        space.spacePeerManager.destroy();
     });
 
     it("should return a error when pass a empty string as spaceName", async () => {

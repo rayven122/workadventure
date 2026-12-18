@@ -69,6 +69,8 @@ import type { Movable } from "@workadventure/shared-utils";
 import { GameRoom } from "../Model/GameRoom";
 import type { UserSocket } from "../Model/User";
 import { User } from "../Model/User";
+import { proximityGroupSpaceName } from "../Model/ProximitySpaceName";
+import { findMeetingRoomArea, isVerifiedMeetingRoomMember } from "../Model/MeetingRoomArea";
 import { ProtobufUtils } from "../Model/Websocket/ProtobufUtils";
 import { Group } from "../Model/Group";
 import { GROUP_RADIUS, MINIMUM_DISTANCE } from "../Enum/EnvironmentVariable";
@@ -77,6 +79,13 @@ import type { EventSocket, RoomSocket, VariableSocket } from "../RoomManager";
 import type { Zone, ZonePosition } from "../Model/Zone";
 import type { Admin } from "../Model/Admin";
 import { Space } from "../Model/Space";
+import {
+    resolveScheduledWorkAdventureRoom,
+    type TrustedWorkAdventureArea,
+    workAdventureScheduleKey,
+    WorkAdventureScheduleClient,
+} from "../Model/WorkAdventureSchedule";
+import type { RecordingSchedule } from "../Model/AutomaticAudioJournal";
 import type { SpacesWatcher } from "../Model/SpacesWatcher";
 import { eventProcessor } from "../Model/EventProcessorInit";
 import { gaugeManager } from "./GaugeManager";
@@ -124,6 +133,11 @@ export class SocketManager {
     private roomsPromises = new Map<string, PromiseLike<GameRoom>>();
 
     private spaces = new Map<string, Space>();
+    // A schedule lookup is asynchronous. All pushers joining the same space
+    // must share that lookup and the one resulting Space instance.
+    private readonly spaceInitializations = new Map<string, Promise<Space>>();
+    // Populated only by the server's proximity Group lifecycle, never by clients.
+    private readonly proximityGroups = new Map<string, Group>();
 
     public async handleConnectToRoom(
         socket: UserSocket,
@@ -631,6 +645,7 @@ export class SocketManager {
     }
 
     private joinWebRtcRoom(user: User, group: Group) {
+        this.proximityGroups.set(group.spaceName, group);
         user.write({
             $case: "joinSpaceRequestMessage",
             joinSpaceRequestMessage: {
@@ -643,6 +658,7 @@ export class SocketManager {
 
     //disconnect user
     private disConnectedUser(user: User, group: Group) {
+        if (group.isEmpty()) this.proximityGroups.delete(group.spaceName);
         user.write({
             $case: "leaveSpaceRequestMessage",
             leaveSpaceRequestMessage: {
@@ -719,6 +735,7 @@ export class SocketManager {
                 case "deleteRecordingQuery":
                 case "getSignedUrlQuery":
                 case "startRecordingQuery":
+                case "approveRecordingConsentQuery":
                 case "stopRecordingQuery":
                 case "enterChatRoomAreaQuery": {
                     break;
@@ -1430,26 +1447,31 @@ export class SocketManager {
         }
     }
 
-    handleJoinSpaceMessage(pusher: SpacesWatcher, joinSpaceMessage: JoinSpaceMessage) {
+    async handleJoinSpaceMessage(pusher: SpacesWatcher, joinSpaceMessage: JoinSpaceMessage) {
         let space: Space | undefined = this.spaces.get(joinSpaceMessage.spaceName);
         if (!space) {
             if (joinSpaceMessage.filterType === FilterType.UNRECOGNIZED) {
                 throw new Error("Unrecognized filter type when joining space");
             }
-            space = new Space(
-                joinSpaceMessage.spaceName,
-                joinSpaceMessage.filterType,
-                eventProcessor,
-                joinSpaceMessage.propertiesToSync,
-                joinSpaceMessage.world,
-            );
-            this.spaces.set(joinSpaceMessage.spaceName, space);
-            clientEventsEmitter.newSpaceSubject.next(space);
+            let initialization = this.spaceInitializations.get(joinSpaceMessage.spaceName);
+            if (!initialization) {
+                initialization = this.createSpace(
+                    joinSpaceMessage as JoinSpaceMessage & { filterType: Exclude<FilterType, FilterType.UNRECOGNIZED> },
+                );
+                this.spaceInitializations.set(joinSpaceMessage.spaceName, initialization);
+                initialization.then(
+                    () => this.spaceInitializations.delete(joinSpaceMessage.spaceName),
+                    () => this.spaceInitializations.delete(joinSpaceMessage.spaceName),
+                );
+            }
+            space = await initialization;
         }
 
         if (space.filterType !== joinSpaceMessage.filterType) {
             throw new Error("Filter type mismatch when joining space");
         }
+
+        space.refreshAutomaticRecordingTarget();
 
         pusher.watchSpace(space.name);
         try {
@@ -1457,6 +1479,113 @@ export class SocketManager {
         } catch (e) {
             pusher.unwatchSpace(space.name);
             throw e;
+        }
+    }
+
+    private async createSpace(
+        joinSpaceMessage: JoinSpaceMessage & { filterType: Exclude<FilterType, FilterType.UNRECOGNIZED> },
+    ): Promise<Space> {
+        // Re-check after another pusher's initialization has completed.
+        const existing = this.spaces.get(joinSpaceMessage.spaceName);
+        if (existing) return existing;
+        const schedule = await this.resolveRecordingSchedule(joinSpaceMessage);
+        const createdDuringScheduleLookup = this.spaces.get(joinSpaceMessage.spaceName);
+        if (createdDuringScheduleLookup) return createdDuringScheduleLookup;
+        // OPS-316: the pusher sends "<world>.<group space name>"; a bubble is keyed without the prefix.
+        const localSpaceName = proximityGroupSpaceName(joinSpaceMessage.spaceName, joinSpaceMessage.world);
+        const recordingTarget = (): "bubble" | "meeting_room" | undefined => {
+            if (localSpaceName === undefined) return undefined;
+            if (this.proximityGroups.has(localSpaceName)) return "bubble";
+            return this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName)?.area ? "meeting_room" : undefined;
+        };
+        const initialTarget = recordingTarget();
+        const isVerifiedMember = (uuid: string): boolean => {
+            if (recordingTarget() === "bubble") {
+                return (
+                    (localSpaceName !== undefined &&
+                        this.proximityGroups
+                            .get(localSpaceName)
+                            ?.getUsers()
+                            .some((member) => member.uuid === uuid && member.isLogged && !member.disconnected)) ??
+                    false
+                );
+            }
+            if (recordingTarget() !== "meeting_room") return false;
+            // Re-read the room and its map each time: the area can be edited or the room unloaded.
+            const current = this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName);
+            return (
+                current?.room !== undefined &&
+                isVerifiedMeetingRoomMember(current.room.getUsersByUuid(uuid), current.area)
+            );
+        };
+        const space = new Space(
+            joinSpaceMessage.spaceName,
+            joinSpaceMessage.filterType,
+            eventProcessor,
+            joinSpaceMessage.propertiesToSync,
+            joinSpaceMessage.world,
+            undefined,
+            isVerifiedMember,
+            recordingTarget,
+            Boolean(schedule),
+            // Re-resolved when each recording starts: a space can outlive or predate a reservation.
+            () => this.resolveRecordingSchedule(joinSpaceMessage),
+            initialTarget !== "bubble" &&
+                this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName)?.mapUnavailable === true,
+        );
+        this.spaces.set(joinSpaceMessage.spaceName, space);
+        clientEventsEmitter.newSpaceSubject.next(space);
+        return space;
+    }
+
+    /**
+     * The room and the single LiveKit meeting-room area of its WAM that is this space.
+     * `mapUnavailable` is set when the room is loaded but its WAM is not.
+     */
+    private meetingRoomOf(
+        roomUrl: string | undefined,
+        localSpaceName: string | undefined,
+    ): { room?: GameRoom; area?: TrustedWorkAdventureArea; mapUnavailable: boolean } | undefined {
+        if (!roomUrl || !localSpaceName) return undefined;
+        const room = this.resolvedRooms.get(roomUrl);
+        if (!room) return undefined;
+        const wam = room.getWam();
+        if (!wam) return { room, mapUnavailable: true };
+        return { room, area: findMeetingRoomArea(wam.areas, room.roomUrl, localSpaceName), mapUnavailable: false };
+    }
+
+    /**
+     * A schedule lookup is advisory only: every missing or ambiguous input yields no
+     * reservation, which records unscheduled (admin-only) or not at all.
+     */
+    private async resolveRecordingSchedule(joinSpaceMessage: JoinSpaceMessage): Promise<RecordingSchedule | undefined> {
+        const origin = process.env.RAYVEN_AUTO_AUDIO_JOURNAL_URL;
+        const key = process.env.WORKADVENTURE_SCHEDULE_KEY;
+        const clientId = process.env.MEETINGS_CF_ACCESS_CLIENT_ID;
+        const clientSecret = process.env.MEETINGS_CF_ACCESS_CLIENT_SECRET;
+        if (!origin || !key || !clientId || !clientSecret || !joinSpaceMessage.roomUrl) return undefined;
+        const room = this.resolvedRooms.get(joinSpaceMessage.roomUrl);
+        const wam = room?.getWam();
+        if (!room || !wam) return undefined;
+        try {
+            const schedules = await new WorkAdventureScheduleClient(origin, key, fetch, {
+                clientId,
+                clientSecret,
+            }).list(room.mapUrl);
+            const resolved = resolveScheduledWorkAdventureRoom(
+                schedules,
+                wam.areas,
+                room.roomUrl,
+                room.mapUrl,
+                // The LiveKit area's slug has no "<world>." prefix, unlike the space name from the pusher.
+                proximityGroupSpaceName(joinSpaceMessage.spaceName, joinSpaceMessage.world) ?? "",
+                Math.floor(Date.now() / 1000),
+            );
+            return resolved
+                ? { scheduleId: resolved.scheduleId, scheduleKey: workAdventureScheduleKey(resolved.location) }
+                : undefined;
+        } catch {
+            return undefined;
         }
     }
 
@@ -1701,7 +1830,7 @@ export class SocketManager {
         clientEventsEmitter.deleteSpaceSubject.next(space);
     }
 
-    async handleSpaceQueryMessage(pusher: SpacesWatcher, spaceQueryMessage: SpaceQueryMessage) {
+    async handleSpaceQueryMessage(pusher: SpacesWatcher, spaceQueryMessage: SpaceQueryMessage): Promise<boolean> {
         const space = this.spaces.get(spaceQueryMessage.spaceName);
 
         if (!space) {
@@ -1711,7 +1840,7 @@ export class SocketManager {
         if (!spaceQueryMessage.query) {
             console.error("SpaceQueryMessage has no query");
             Sentry.captureException("SpaceQueryMessage has no query");
-            return;
+            return false;
         }
 
         try {
@@ -1726,10 +1855,11 @@ export class SocketManager {
                     },
                 },
             });
+            return Boolean(answer.answer && answer.answer.$case !== "error");
         } catch (e) {
             console.error("Error while handling space query", e);
             Sentry.captureException("Error while handling space query");
-            return;
+            return false;
         }
     }
 

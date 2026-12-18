@@ -25,6 +25,9 @@ import type { ITransitionPolicy } from "./Interfaces/ITransitionPolicy";
 import type { ITransitionOrchestrator, TransitionContext } from "./Interfaces/ITransitionOrchestrator";
 import type { IStateLifecycleManager } from "./Interfaces/IStateLifecycleManager";
 import type { ICommunicationStrategy, IRecordableStrategy } from "./Interfaces/ICommunicationStrategy";
+import type { AutomaticAudioLifecycle } from "./AutomaticAudioLifecycle";
+import type { RecordingSkipReason } from "./RecordingSkipLog";
+import { recordingFailureCode } from "./RecordingFailure";
 
 /**
  * Factory interface for creating the initial communication state.
@@ -69,6 +72,20 @@ export interface CommunicationManagerDependencies {
     initialStateFactory?: InitialStateFactory;
     livekitToWebRTCDelayMs?: number;
     recordingManager?: IRecordingManager;
+    /** Explicitly supplied only once authenticated identity and quarantined storage are available. */
+    automaticAudio?: {
+        lifecycle: AutomaticAudioLifecycle;
+        authenticatedSubject(spaceUserId: string): string | undefined;
+        authenticatedEmail?(spaceUserId: string): string | undefined;
+        /** Privacy-safe aggregate diagnostic; receives opaque in-memory ids only. */
+        observeMembershipState?(spaceUserIds: readonly string[]): void;
+        observeMembers?(members: readonly { spaceUserId: string; subject: string; email?: string }[]): void;
+        /** Logs, once per reason, why this space is not being recorded (codes only). */
+        reportSkip?(reason: RecordingSkipReason): void;
+    };
+    automaticAudioFactory?: (
+        recordings: IRecordingManager,
+    ) => CommunicationManagerDependencies["automaticAudio"] | undefined;
 }
 
 /**
@@ -89,6 +106,8 @@ export class CommunicationManager implements ICommunicationManager {
     private readonly lifecycleManager: IStateLifecycleManager;
     private readonly space: ICommunicationSpace;
     private readonly _recordingManager: IRecordingManager;
+    private automaticAudio?: CommunicationManagerDependencies["automaticAudio"];
+    private readonly automaticAudioFactory?: CommunicationManagerDependencies["automaticAudioFactory"];
 
     private static readonly DEFAULT_LIVEKIT_TO_WEBRTC_DELAY_MS = 20_000; // 20 seconds
 
@@ -128,6 +147,8 @@ export class CommunicationManager implements ICommunicationManager {
         this._recordingManager =
             dependencies.recordingManager ??
             new RecordingManager(this.space, this.orchestrator, this.userRegistry, this.lifecycleManager);
+        this.automaticAudio = dependencies.automaticAudio;
+        this.automaticAudioFactory = dependencies.automaticAudioFactory;
 
         // Initialize transition policy with LiveKit availability checker
         this.policy =
@@ -139,9 +160,18 @@ export class CommunicationManager implements ICommunicationManager {
         return this._recordingManager.getRecordingState();
     }
 
+    public getRecordingEgressId(): string | undefined {
+        return this._recordingManager.getRecordingEgressId?.();
+    }
+
+    public approveRecordingFor(user: SpaceUser): void {
+        this._recordingManager.approveRecordingFor(user);
+    }
+
     public async handleUserAdded(user: SpaceUser): Promise<void> {
         this._recordingManager.handleAddUser(user);
         this.userRegistry.addUser(user);
+        this.reconcileAutomaticAudio();
         this.cancelPendingTransitionIfNeeded();
 
         await this.lifecycleManager.getCurrentState().handleUserAdded(user);
@@ -150,6 +180,7 @@ export class CommunicationManager implements ICommunicationManager {
 
     public async handleUserDeleted(user: SpaceUser): Promise<void> {
         this.userRegistry.deleteUser(user.spaceUserId);
+        this.reconcileAutomaticAudio();
         this.cancelPendingTransitionIfNeeded();
 
         await this.lifecycleManager.getCurrentState().handleUserDeleted(user);
@@ -157,7 +188,47 @@ export class CommunicationManager implements ICommunicationManager {
     }
 
     public async handleUserUpdated(user: SpaceUser): Promise<void> {
+        this.reconcileAutomaticAudio();
         await this.lifecycleManager.getCurrentState().handleUserUpdated(user);
+    }
+
+    private reconcileAutomaticAudio(): void {
+        const automatic = this.automaticAudio ?? this.automaticAudioFactory?.(this._recordingManager);
+        if (automatic) this.automaticAudio = automatic;
+        if (!automatic) return;
+        const members = [...this.userRegistry.getUsers().values()].map((user) => ({
+            spaceUserId: user.spaceUserId,
+            subject: automatic.authenticatedSubject(user.spaceUserId) ?? "",
+            email: automatic.authenticatedEmail?.(user.spaceUserId),
+        }));
+        automatic.observeMembershipState?.(members.map((member) => member.spaceUserId));
+        if (automatic.observeMembers) {
+            try {
+                automatic.observeMembers(members);
+            } catch {
+                console.error("automatic_audio_shadow_history_unproven");
+            }
+        }
+        if (members.some((member) => !member.subject)) automatic.reportSkip?.("unverified_participant");
+        else if (members.length === 1) automatic.reportSkip?.("single_participant");
+        // Recording errors never prevent the conversation itself. The lifecycle
+        // retains failed/ambiguous state and will not issue another start.
+        automatic.lifecycle.reconcile(members).catch((error: unknown) => {
+            console.error("automatic_audio_reconcile_failed", recordingFailureCode(error));
+            const code = error instanceof Error ? error.message : "";
+            if (code === "audio_lifecycle_closed" || code === "audio_membership_unverified") return;
+            if (code === "audio_lifecycle_unresolved") automatic.reportSkip?.("previous_failure");
+            else automatic.reportSkip?.(automatic.lifecycle.failedAt === "stop" ? "stop_failed" : "start_failed");
+        });
+    }
+
+    public handleAutomaticIdentityChanged(): void {
+        this.reconcileAutomaticAudio();
+    }
+
+    /** Re-check a server-held recording target; unresolved targets never create a driver. */
+    public handleAutomaticTargetChanged(): void {
+        this.reconcileAutomaticAudio();
     }
 
     public async handleUserToNotifyAdded(user: SpaceUser): Promise<void> {
@@ -415,6 +486,9 @@ export class CommunicationManager implements ICommunicationManager {
     }
 
     public destroy(): void {
+        if (this.automaticAudio) {
+            this.automaticAudio.lifecycle.close().catch(() => console.error("automatic_audio_shutdown_failed"));
+        }
         this._recordingManager.destroy();
     }
 }
