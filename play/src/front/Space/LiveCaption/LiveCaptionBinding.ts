@@ -3,6 +3,7 @@ import type { LiveCaptionSegmentMessage, LiveCaptionStateMessage } from "@workad
 import { LiveCaptionState, LiveCaptionTranslationStatus } from "@workadventure/messages";
 import type { SpaceInterface } from "../SpaceInterface";
 import type {
+    LiveCaptionAvailabilityUpdate,
     LiveCaptionLanguage,
     LiveCaptionSegmentUpdate,
     LiveCaptionStateUpdate,
@@ -50,6 +51,30 @@ const TRANSLATION_STATUS: Partial<Record<LiveCaptionTranslationStatus, CaptionTr
 
 function toLanguage(value: string): LiveCaptionLanguage {
     return value === "ja" || value === "en" ? value : "";
+}
+
+/**
+ * OPS-499: the live caption version this client declares when it joins a space. Only a client that
+ * shows captions (and so the mandatory notice) declares it; otherwise the back sends it nothing.
+ */
+export const LIVE_CAPTION_CLIENT_VERSION = 1;
+
+export function liveCaptionVersionToDeclare(captionsShown: boolean): number | undefined {
+    return captionsShown ? LIVE_CAPTION_CLIENT_VERSION : undefined;
+}
+
+/** A state without a session: IDLE, or FAILED in answer to a refused start (OPS-499). */
+export function toLiveCaptionAvailabilityUpdate(
+    message: LiveCaptionStateMessage,
+): LiveCaptionAvailabilityUpdate | undefined {
+    const sessionless =
+        message.captionSessionId === "" &&
+        (message.state === LiveCaptionState.LIVE_CAPTION_STATE_IDLE ||
+            message.state === LiveCaptionState.LIVE_CAPTION_STATE_FAILED);
+    if (!sessionless || !message.reasonCode) {
+        return undefined;
+    }
+    return { reasonCode: message.reasonCode, stateRevision: message.stateRevision };
 }
 
 /** Returns undefined for a state this client does not know (it is then ignored). */
@@ -106,11 +131,18 @@ export class LiveCaptionBinding {
 
         this.subscriptions = [
             this.space.observePrivateEvent("liveCaptionState").subscribe((event) => {
-                const stateUpdate = toLiveCaptionStateUpdate(event.liveCaptionState);
-                if (!stateUpdate || this.destroyed) {
+                if (this.destroyed) {
                     return;
                 }
-                this.store.applyState(this.spaceName, stateUpdate);
+                const availabilityUpdate = toLiveCaptionAvailabilityUpdate(event.liveCaptionState);
+                if (availabilityUpdate) {
+                    this.store.applyAvailability(this.spaceName, availabilityUpdate);
+                    return;
+                }
+                const stateUpdate = toLiveCaptionStateUpdate(event.liveCaptionState);
+                if (stateUpdate) {
+                    this.store.applyState(this.spaceName, stateUpdate);
+                }
             }),
             this.space.observePrivateEvent("liveCaptionSegment").subscribe((event) => {
                 if (this.destroyed) {
@@ -145,11 +177,30 @@ export class LiveCaptionBinding {
                 this.space.emitBackEvent({ event });
             }
         };
+        // OPS-499: nothing is sent before the back said captions work here (IDLE "available", or a
+        // session it runs). An older back never hears of captions at all.
+        const isCurrentSession = (sessionId: string) => {
+            const session = this.store.getSession(this.spaceName);
+            return session?.sessionId === sessionId && ["starting", "active", "paused"].includes(session.status);
+        };
         return {
-            start: () => emit({ $case: "liveCaptionStart", liveCaptionStart: {} }),
-            stop: (sessionId) => emit({ $case: "liveCaptionStop", liveCaptionStop: { captionSessionId: sessionId } }),
-            setJoined: (sessionId, joined) =>
-                emit({ $case: "liveCaptionJoin", liveCaptionJoin: { captionSessionId: sessionId, joined } }),
+            start: () => {
+                const spaceState = this.store.getSpace(this.spaceName);
+                const running = isCurrentSession(spaceState?.session?.sessionId ?? "");
+                if (spaceState?.availability === "available" && !running) {
+                    emit({ $case: "liveCaptionStart", liveCaptionStart: {} });
+                }
+            },
+            stop: (sessionId) => {
+                if (isCurrentSession(sessionId)) {
+                    emit({ $case: "liveCaptionStop", liveCaptionStop: { captionSessionId: sessionId } });
+                }
+            },
+            setJoined: (sessionId, joined) => {
+                if (isCurrentSession(sessionId)) {
+                    emit({ $case: "liveCaptionJoin", liveCaptionJoin: { captionSessionId: sessionId, joined } });
+                }
+            },
             speakerName: (spaceUserId) => this.space.getSpaceUserBySpaceUserId(spaceUserId)?.name,
             isMe: (spaceUserId) => spaceUserId === this.space.mySpaceUserId,
             isMegaphone: () => this.space.getMetadata().get("isMegaphoneSpace") === true,

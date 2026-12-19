@@ -26,6 +26,8 @@ const liveCaption: DeepPartial<Translation["liveCaption"]> = {
         disabled: "字幕の機能は無効です。",
         busy: "字幕の処理が混んでいます。あとで試してください。",
         unavailable: "字幕の処理がいま使えません。",
+        unsupportedClient:
+            "字幕に対応していない画面 (古いタブ) の参加者がいるため、字幕を使えません。その人に画面の再読み込みを頼んでください。",
         other: "字幕が終わりました。",
     },
     notice: "この会話は RAYVEN の社内モデルで文字起こし・翻訳されます。保存はしません。あなたの声は「自分の発話も字幕にする」を選ぶまで送られません。",

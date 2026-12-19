@@ -103,7 +103,13 @@ import type { ReceiveEventEvent } from "../Api/Events/ReceiveEventEvent";
 import type { SetPlayerVariableEvent } from "../Api/Events/SetPlayerVariableEvent";
 import { iframeListener } from "../Api/IframeListener";
 import { ABSOLUTE_PUSHER_URL } from "../Enum/ComputedConst";
-import { ENABLE_MAP_EDITOR, UPLOADER_URL, WOKA_SPEED } from "../Enum/EnvironmentVariable";
+import {
+    ENABLE_MAP_EDITOR,
+    RAYVEN_LIVE_CAPTION_UI_ENABLED,
+    UPLOADER_URL,
+    WOKA_SPEED,
+} from "../Enum/EnvironmentVariable";
+import { liveCaptionVersionToDeclare } from "../Space/LiveCaption/LiveCaptionBinding";
 import type { CompanionTextureDescriptionInterface } from "../Phaser/Companion/CompanionTextures";
 import type { WokaTextureDescriptionInterface } from "../Phaser/Entity/PlayerTextures";
 import { gameManager } from "../Phaser/Game/GameManager";
@@ -1643,6 +1649,8 @@ export class RoomConnection implements RoomConnection {
                     spaceName,
                     filterType,
                     propertiesToSync,
+                    // OPS-499: declared only when this client shows captions (and so their notice).
+                    liveCaptionVersion: liveCaptionVersionToDeclare(RAYVEN_LIVE_CAPTION_UI_ENABLED),
                 },
             },
             options,
