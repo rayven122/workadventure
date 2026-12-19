@@ -25,6 +25,8 @@ const liveCaption: BaseTranslation = {
         disabled: "Live captions are turned off.",
         busy: "The caption service is busy. Try again later.",
         unavailable: "The caption service is not available right now.",
+        unsupportedClient:
+            "Captions cannot be used because someone in this conversation has a screen that does not support them (an older tab). Ask them to reload the page.",
         other: "The captions ended.",
     },
     notice: 'This conversation is transcribed and translated by RAYVEN\'s in-house model. Nothing is saved. Your own voice is sent only after you choose "Caption my speech too".',

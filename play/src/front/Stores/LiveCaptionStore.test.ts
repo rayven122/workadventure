@@ -145,8 +145,8 @@ describe("LiveCaptionStore", () => {
     });
 
     it("refuses an old session once a new one started (late states and captions of the old one)", () => {
-        store.applyState(SPACE_A, state({ sessionId: "old" }));
-        store.applyState(SPACE_A, state({ sessionId: "new" }));
+        store.applyState(SPACE_A, state({ sessionId: "old", stateRevision: 1 }));
+        store.applyState(SPACE_A, state({ sessionId: "new", stateRevision: 2 }));
 
         store.applyState(SPACE_A, state({ sessionId: "old", stateRevision: 9 }));
         store.applySegment(SPACE_A, segment({ sessionId: "old" }), true);
@@ -294,6 +294,71 @@ describe("LiveCaptionStore", () => {
             store.applyState(SPACE_A, state({ sessionId: "new", status: "active", stateRevision: 23 }));
 
             expect(get(store).spaces[SPACE_A].session).toMatchObject({ sessionId: "new", status: "active" });
+        });
+    });
+
+    describe("availability and older tabs (OPS-499)", () => {
+        const idle = (reasonCode: string, stateRevision: number) => ({ reasonCode, stateRevision });
+
+        it("knows nothing can be started until the back says available", () => {
+            expect(get(store).spaces[SPACE_A].availability).toBeUndefined();
+            store.applyAvailability(SPACE_A, idle("available", 1));
+            expect(get(store).spaces[SPACE_A].availability).toBe("available");
+        });
+
+        it("drops an older IDLE, and a session state older than an IDLE (one sequence per space)", () => {
+            store.applyAvailability(SPACE_A, idle("unsupported_client", 5));
+            store.applyAvailability(SPACE_A, idle("available", 4));
+            store.applyState(SPACE_A, state({ stateRevision: 3 }));
+
+            expect(get(store).spaces[SPACE_A].availability).toBe("unsupported_client");
+            expect(get(store).spaces[SPACE_A].session).toBeUndefined();
+        });
+
+        it("stops and forgets the captions when an older tab joins mid-session, then refuses late captions", () => {
+            store.applyAvailability(SPACE_A, idle("available", 1));
+            store.applyState(SPACE_A, state({ stateRevision: 2 }));
+            store.applySegment(SPACE_A, segment(), true);
+            store.applyState(SPACE_A, state({ status: "stopped", stateRevision: 3, reasonCode: "unsupported_client" }));
+            store.applyAvailability(SPACE_A, idle("unsupported_client", 4));
+            store.applySegment(SPACE_A, segment({ segmentId: "late", revision: 1 }), true);
+            store.applySegment(SPACE_A, segment({ revision: 2, translationStatus: "done", translatedText: "x" }), true);
+
+            const spaceState = get(store).spaces[SPACE_A];
+            expect(spaceState.session?.status).toBe("stopped");
+            expect(spaceState.session?.reasonCode).toBe("unsupported_client");
+            expect(spaceState.session?.segments).toHaveLength(0);
+            expect(spaceState.availability).toBe("unsupported_client");
+        });
+
+        it("does not restart by itself when everyone supports captions again", () => {
+            store.applyAvailability(SPACE_A, idle("available", 1));
+            store.applyState(SPACE_A, state({ stateRevision: 2 }));
+            store.applyState(SPACE_A, state({ status: "stopped", stateRevision: 3, reasonCode: "unsupported_client" }));
+            store.applyAvailability(SPACE_A, idle("unsupported_client", 4));
+            store.applyAvailability(SPACE_A, idle("available", 5));
+
+            const spaceState = get(store).spaces[SPACE_A];
+            expect(spaceState.availability).toBe("available");
+            expect(spaceState.session?.status).toBe("stopped");
+        });
+
+        it("ends a running session for this client if an IDLE comes anyway", () => {
+            store.applyState(SPACE_A, state({ stateRevision: 1 }));
+            store.applySegment(SPACE_A, segment(), true);
+            store.applyAvailability(SPACE_A, idle("unsupported_client", 2));
+            store.applySegment(SPACE_A, segment({ segmentId: "late" }), true);
+
+            expect(get(store).spaces[SPACE_A].session?.status).toBe("stopped");
+            expect(segmentsOf(SPACE_A)).toHaveLength(0);
+        });
+
+        it("forgets the availability when the user leaves the space", () => {
+            store.applyAvailability(SPACE_A, idle("available", 1));
+            store.removeSpace(SPACE_A);
+            store.registerSpace(SPACE_A);
+
+            expect(get(store).spaces[SPACE_A].availability).toBeUndefined();
         });
     });
 });

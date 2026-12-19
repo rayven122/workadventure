@@ -7,6 +7,8 @@ export const VISIBLE_SEGMENTS = 4;
 export interface LiveCaptionRow {
     spaceName: string;
     inConversation: boolean;
+    /** What the back last said about starting here (OPS-499); the start button needs "available". */
+    availability: string | undefined;
     session: LiveCaptionSession | undefined;
     controls: LiveCaptionControls;
 }
@@ -35,6 +37,7 @@ export function liveCaptionRows(
             {
                 spaceName,
                 inConversation: spaceState.inConversation,
+                availability: spaceState.availability,
                 session: spaceState.session,
                 controls: spaceControls,
             },

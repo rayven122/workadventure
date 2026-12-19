@@ -61,11 +61,41 @@ describe("liveCaptionRows", () => {
     it("lists conversations and spaces with a caption session, but not megaphones or idle spaces", () => {
         const state: LiveCaptionState = {
             spaces: {
-                conversation: { inConversation: true, session: undefined, retiredSessionIds: [] },
-                captioned: { inConversation: false, session: session("active"), retiredSessionIds: [] },
-                idle: { inConversation: false, session: undefined, retiredSessionIds: [] },
-                megaphone: { inConversation: true, session: session("active"), retiredSessionIds: [] },
-                notJoined: { inConversation: true, session: undefined, retiredSessionIds: [] },
+                conversation: {
+                    inConversation: true,
+                    session: undefined,
+                    retiredSessionIds: [],
+                    availability: undefined,
+                    lastStateRevision: 0,
+                },
+                captioned: {
+                    inConversation: false,
+                    session: session("active"),
+                    retiredSessionIds: [],
+                    availability: undefined,
+                    lastStateRevision: 0,
+                },
+                idle: {
+                    inConversation: false,
+                    session: undefined,
+                    retiredSessionIds: [],
+                    availability: undefined,
+                    lastStateRevision: 0,
+                },
+                megaphone: {
+                    inConversation: true,
+                    session: session("active"),
+                    retiredSessionIds: [],
+                    availability: undefined,
+                    lastStateRevision: 0,
+                },
+                notJoined: {
+                    inConversation: true,
+                    session: undefined,
+                    retiredSessionIds: [],
+                    availability: undefined,
+                    lastStateRevision: 0,
+                },
             },
         };
         const map = new Map([

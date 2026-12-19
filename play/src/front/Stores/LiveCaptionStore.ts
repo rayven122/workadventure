@@ -66,6 +66,20 @@ export interface LiveCaptionSpaceState {
     session: LiveCaptionSession | undefined;
     /** Sessions that ended or were replaced. Anything that still arrives for them is dropped. */
     retiredSessionIds: string[];
+    /**
+     * OPS-499: what the back last said about starting captions here, without a session (IDLE, or a
+     * refused start): "available", "unsupported_client" (an older tab is in the conversation),
+     * "not_member", ... Undefined until the back says anything: then nothing may be started.
+     */
+    availability: string | undefined;
+    /** The back numbers every state of a space in one increasing sequence (IDLE included). */
+    lastStateRevision: number;
+}
+
+/** A state without a session: IDLE, or FAILED in answer to a refused start. */
+export interface LiveCaptionAvailabilityUpdate {
+    reasonCode: string;
+    stateRevision: number;
 }
 
 export interface LiveCaptionState {
@@ -80,7 +94,13 @@ const ENDED_STATUSES: ReadonlySet<LiveCaptionStatus> = new Set(["stopped", "fail
 const RECEIVING_STATUSES: ReadonlySet<LiveCaptionStatus> = new Set(["active", "paused"]);
 
 function emptySpaceState(): LiveCaptionSpaceState {
-    return { inConversation: false, session: undefined, retiredSessionIds: [] };
+    return {
+        inConversation: false,
+        session: undefined,
+        retiredSessionIds: [],
+        availability: undefined,
+        lastStateRevision: 0,
+    };
 }
 
 function retire(retiredSessionIds: string[], sessionId: string): string[] {
@@ -101,11 +121,13 @@ export function reduceLiveCaptionState(
     if (!update.sessionId || spaceState.retiredSessionIds.includes(update.sessionId)) {
         return spaceState;
     }
-
-    const current = spaceState.session;
-    if (current && current.sessionId === update.sessionId && update.stateRevision <= current.stateRevision) {
+    // One increasing sequence per space: an older state (of any session, or an IDLE) is stale.
+    if (update.stateRevision <= spaceState.lastStateRevision) {
         return spaceState;
     }
+
+    const current = spaceState.session;
+    const lastStateRevision = update.stateRevision;
 
     let retiredSessionIds = spaceState.retiredSessionIds;
     let segments: LiveCaptionShownSegment[] = [];
@@ -129,11 +151,44 @@ export function reduceLiveCaptionState(
         return {
             ...spaceState,
             retiredSessionIds: retire(retiredSessionIds, update.sessionId),
+            lastStateRevision,
             session: { ...update, segments: [], resumedAtMs: undefined, translationBusyAtMs: undefined },
         };
     }
 
-    return { ...spaceState, retiredSessionIds, session: { ...update, segments, resumedAtMs, translationBusyAtMs } };
+    return {
+        ...spaceState,
+        retiredSessionIds,
+        lastStateRevision,
+        session: { ...update, segments, resumedAtMs, translationBusyAtMs },
+    };
+}
+
+/**
+ * OPS-499: applies a state without a session (IDLE, or FAILED for a refused start). It never starts
+ * anything by itself: when everyone supports captions again, someone has to press start again.
+ */
+export function reduceLiveCaptionAvailability(
+    spaceState: LiveCaptionSpaceState,
+    update: LiveCaptionAvailabilityUpdate,
+): LiveCaptionSpaceState {
+    if (update.stateRevision <= spaceState.lastStateRevision) {
+        return spaceState;
+    }
+    let session = spaceState.session;
+    let retiredSessionIds = spaceState.retiredSessionIds;
+    if (session && !ENDED_STATUSES.has(session.status)) {
+        // The back sends no IDLE during a session: if one comes, the session is over for this client.
+        retiredSessionIds = retire(retiredSessionIds, session.sessionId);
+        session = { ...session, status: "stopped", reasonCode: update.reasonCode, segments: [] };
+    }
+    return {
+        ...spaceState,
+        session,
+        retiredSessionIds,
+        availability: update.reasonCode,
+        lastStateRevision: update.stateRevision,
+    };
 }
 
 /**
@@ -210,8 +265,16 @@ function createLiveCaptionStore(now: () => number = () => Date.now()) {
         });
     }
 
+    let current: LiveCaptionState = { spaces: {} };
+    subscribe((value) => {
+        current = value;
+    });
+
     return {
         subscribe,
+        getSession(spaceName: string): LiveCaptionSession | undefined {
+            return current.spaces[spaceName]?.session;
+        },
         /** Called when the user joins a space. Captions are accepted only for registered spaces. */
         registerSpace(spaceName: string) {
             updateSpace(spaceName, (spaceState) => spaceState, true);
@@ -226,6 +289,16 @@ function createLiveCaptionStore(now: () => number = () => Date.now()) {
         },
         applyState(spaceName: string, stateUpdate: LiveCaptionStateUpdate) {
             updateSpace(spaceName, (spaceState) => reduceLiveCaptionState(spaceState, stateUpdate, now()), false);
+        },
+        applyAvailability(spaceName: string, availabilityUpdate: LiveCaptionAvailabilityUpdate) {
+            updateSpace(
+                spaceName,
+                (spaceState) => reduceLiveCaptionAvailability(spaceState, availabilityUpdate),
+                false,
+            );
+        },
+        getSpace(spaceName: string): LiveCaptionSpaceState | undefined {
+            return current.spaces[spaceName];
         },
         applySegment(spaceName: string, segmentUpdate: LiveCaptionSegmentUpdate, speakerIsMember: boolean) {
             updateSpace(

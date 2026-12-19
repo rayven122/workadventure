@@ -55,6 +55,8 @@
                 return $LL.liveCaption.reason.busy();
             case "unavailable":
                 return $LL.liveCaption.reason.unavailable();
+            case "unsupported_client":
+                return $LL.liveCaption.reason.unsupportedClient();
             default:
                 return $LL.liveCaption.reason.other();
         }
@@ -129,7 +131,8 @@
                             >
                                 {$LL.liveCaption.stop()}
                             </button>
-                        {:else if row.inConversation}
+                        {:else if row.inConversation && row.availability === "available"}
+                            <!-- OPS-499: only after the back said captions can start here. -->
                             <button
                                 type="button"
                                 class="btn btn-xs btn-secondary"
@@ -172,6 +175,11 @@
                     {#if session && (session.status === "stopped" || session.status === "failed")}
                         <p class="m-0 mt-2 text-xs text-white/80" data-testid="live-caption-reason">
                             {reasonText(session.reasonCode)}
+                        </p>
+                    {/if}
+                    {#if !isRunning(session) && row.availability === "unsupported_client" && session?.reasonCode !== "unsupported_client"}
+                        <p class="m-0 mt-2 text-xs text-warning" data-testid="live-caption-unsupported">
+                            {$LL.liveCaption.reason.unsupportedClient()}
                         </p>
                     {/if}
                     {#if session && session.status === "paused"}

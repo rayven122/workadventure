@@ -5,7 +5,12 @@ import type { LiveCaptionSegmentMessage, LiveCaptionStateMessage } from "@workad
 import { LiveCaptionState, LiveCaptionTranslationStatus } from "@workadventure/messages";
 import { createLiveCaptionStore, liveCaptionViewStore } from "../../Stores/LiveCaptionStore";
 import type { LiveCaptionControls, LiveCaptionSpace } from "./LiveCaptionBinding";
-import { LiveCaptionBinding, toLiveCaptionSegmentUpdate, toLiveCaptionStateUpdate } from "./LiveCaptionBinding";
+import {
+    LiveCaptionBinding,
+    liveCaptionVersionToDeclare,
+    toLiveCaptionSegmentUpdate,
+    toLiveCaptionStateUpdate,
+} from "./LiveCaptionBinding";
 
 // OPS-478: synthetic data only.
 const MEMBERS = new Set(["me", "other"]);
@@ -110,15 +115,63 @@ describe("LiveCaptionBinding", () => {
         ).toBeUndefined();
     });
 
-    it("sends start, stop and own-speech choices only on explicit actions", () => {
+    it("sends nothing before the back said captions are available here (an older back hears nothing)", () => {
         const { controls, emitBackEvent } = setup();
         const roomControls = controls.get("room-a");
-        expect(roomControls).toBeDefined();
-        expect(emitBackEvent).not.toHaveBeenCalled();
 
         roomControls?.start();
         roomControls?.setJoined("session-1", true);
+        roomControls?.stop("session-1");
+
+        expect(emitBackEvent).not.toHaveBeenCalled();
+    });
+
+    it("does not start while an older tab is in the conversation (refused start, or IDLE unsupported)", () => {
+        const { stateSubject, controls, emitBackEvent, store } = setup();
+        stateSubject.next({
+            liveCaptionState: stateMessage({
+                captionSessionId: "",
+                state: LiveCaptionState.LIVE_CAPTION_STATE_IDLE,
+                reasonCode: "unsupported_client",
+                stateRevision: 1,
+            }),
+        });
+        controls.get("room-a")?.start();
+        expect(emitBackEvent).not.toHaveBeenCalled();
+        expect(get(store).spaces["room-a"].availability).toBe("unsupported_client");
+
+        // A start that raced with an older tab joining is refused with a sessionless FAILED.
+        stateSubject.next({
+            liveCaptionState: stateMessage({
+                captionSessionId: "",
+                state: LiveCaptionState.LIVE_CAPTION_STATE_FAILED,
+                reasonCode: "unsupported_client",
+                stateRevision: 2,
+            }),
+        });
+        expect(get(store).spaces["room-a"].session).toBeUndefined();
+        expect(get(store).spaces["room-a"].availability).toBe("unsupported_client");
+    });
+
+    it("sends start, stop and own-speech choices only on explicit actions once available", () => {
+        const { stateSubject, controls, emitBackEvent } = setup();
+        stateSubject.next({
+            liveCaptionState: stateMessage({
+                captionSessionId: "",
+                state: LiveCaptionState.LIVE_CAPTION_STATE_IDLE,
+                reasonCode: "available",
+                stateRevision: 1,
+            }),
+        });
+        const roomControls = controls.get("room-a");
+        expect(emitBackEvent).not.toHaveBeenCalled();
+
+        roomControls?.start();
+        stateSubject.next({ liveCaptionState: stateMessage({ stateRevision: 2 }) });
+        roomControls?.start();
+        roomControls?.setJoined("session-1", true);
         roomControls?.setJoined("session-1", false);
+        roomControls?.setJoined("other-session", true);
         roomControls?.stop("session-1");
 
         expect(emitBackEvent.mock.calls.map(([message]) => message.event)).toEqual([
@@ -127,6 +180,11 @@ describe("LiveCaptionBinding", () => {
             { $case: "liveCaptionJoin", liveCaptionJoin: { captionSessionId: "session-1", joined: false } },
             { $case: "liveCaptionStop", liveCaptionStop: { captionSessionId: "session-1" } },
         ]);
+    });
+
+    it("declares the caption version only when captions are shown", () => {
+        expect(liveCaptionVersionToDeclare(true)).toBe(1);
+        expect(liveCaptionVersionToDeclare(false)).toBeUndefined();
     });
 
     it("hiding captions on this screen sends nothing to the back", () => {
