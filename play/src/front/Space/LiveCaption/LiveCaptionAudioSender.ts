@@ -238,6 +238,12 @@ export class LiveCaptionAudioSender {
 }
 
 const SUPPORTED_MIME_TYPES = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus"];
+/**
+ * Speech needs far less than the browser default (about 128 kbps in Chrome, which put a 15 s utterance
+ * at 92 % of the 256 KiB limit in a real-browser check). 48 kbps keeps 15 s near 90 KiB, well within the
+ * limit, and is plenty for speech recognition (which works on 16 kHz audio).
+ */
+export const UTTERANCE_AUDIO_BITS_PER_SECOND = 48_000;
 
 /** Records one utterance with the browser's MediaRecorder, as one standalone opus file. */
 export const createMediaRecorderUtterance: UtteranceRecorderFactory = (track) => {
@@ -248,7 +254,10 @@ export const createMediaRecorderUtterance: UtteranceRecorderFactory = (track) =>
     if (!mimeType) {
         return undefined;
     }
-    const recorder = new MediaRecorder(new MediaStream([track]), { mimeType });
+    const recorder = new MediaRecorder(new MediaStream([track]), {
+        mimeType,
+        audioBitsPerSecond: UTTERANCE_AUDIO_BITS_PER_SECOND,
+    });
     const parts: Blob[] = [];
     let aborted = false;
     const stopped = new Promise<Blob>((resolve) => {

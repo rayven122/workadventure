@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LiveCaptionAudioChunk, LiveCaptionAudioInput, UtteranceRecording } from "./LiveCaptionAudioSender";
 import {
+    createMediaRecorderUtterance,
     LiveCaptionAudioSender,
+    UTTERANCE_AUDIO_BITS_PER_SECOND,
     MAX_UTTERANCE_BYTES,
     MAX_UTTERANCE_MS,
     MIN_UTTERANCE_MS,
@@ -170,5 +172,53 @@ describe("LiveCaptionAudioSender", () => {
         await speak(1_000);
 
         expect(sent.map((chunk) => chunk.sequence)).toEqual([1, 2]);
+    });
+});
+
+describe("createMediaRecorderUtterance", () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it("records a standalone opus file per utterance at a speech bitrate that keeps 15 s under the limit", async () => {
+        const created: { options: MediaRecorderOptions; recorder: Record<string, unknown> }[] = [];
+        class FakeMediaRecorder {
+            static isTypeSupported = (type: string) => type === "audio/webm;codecs=opus";
+            state = "inactive";
+            ondataavailable: ((event: { data: Blob }) => void) | null = null;
+            onstop: (() => void) | null = null;
+            constructor(_stream: MediaStream, options: MediaRecorderOptions) {
+                created.push({ options, recorder: this as unknown as Record<string, unknown> });
+            }
+            start() {
+                this.state = "recording";
+            }
+            stop() {
+                this.state = "inactive";
+                this.ondataavailable?.({ data: new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3])]) });
+                this.onstop?.();
+            }
+        }
+        vi.stubGlobal("MediaRecorder", FakeMediaRecorder);
+        vi.stubGlobal(
+            "MediaStream",
+            class {
+                constructor(public tracks: MediaStreamTrack[]) {}
+            },
+        );
+
+        const first = createMediaRecorderUtterance(fakeTrack());
+        const second = createMediaRecorderUtterance(fakeTrack());
+        const blob = await first?.finish();
+        second?.abort();
+
+        expect(created).toHaveLength(2);
+        expect(created[0].options).toEqual({
+            mimeType: "audio/webm;codecs=opus",
+            audioBitsPerSecond: UTTERANCE_AUDIO_BITS_PER_SECOND,
+        });
+        expect((UTTERANCE_AUDIO_BITS_PER_SECOND * 15) / 8).toBeLessThan(MAX_UTTERANCE_BYTES * 0.5);
+        expect(blob?.size).toBe(4);
+        expect(created[1].recorder.state).toBe("inactive");
     });
 });
