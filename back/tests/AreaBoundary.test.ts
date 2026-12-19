@@ -269,6 +269,66 @@ describe("GameRoom with the area boundary", () => {
     });
 });
 
+// The staff building as the map tool writes it (rayven-office-map OPS-486: x0 y0 1664x896, readTags rayven-employee).
+describe("the office map's staff building", () => {
+    const staffBuilding: AreaData = {
+        ...employeeWing,
+        id: "staff-building",
+        name: "Staff building",
+        width: 1664,
+        height: 896,
+    };
+
+    afterEach(() => {
+        vi.unstubAllEnvs();
+        vi.restoreAllMocks();
+    });
+
+    it("parks an intern who opens the map without #intern-entrance and lands on the default start inside", async () => {
+        vi.stubEnv("RAYVEN_AREA_BOUNDARY_ENFORCED", "true");
+        vi.spyOn(console, "info").mockImplementation(() => undefined);
+        const { world, connected } = await room([staffBuilding]);
+        const employee = await world.join(socket(), joinMessage("employee", 800, 400, [EMPLOYEE]));
+        const intern = await world.join(socket(), joinMessage("intern", 810, 400, []));
+        expect(employee.getPosition()).toMatchObject({ x: 800, y: 400 });
+        expect(intern.getPosition()).toMatchObject({ x: PARKED_POSITION.x, y: PARKED_POSITION.y });
+        expect(intern.group).toBeUndefined();
+        expect(connected).toHaveLength(0);
+
+        // Same tab reconnecting at the saved position inside: parked again, the stale connection is dropped.
+        const again = await world.join(
+            socket(),
+            JoinRoomMessage.fromPartial({ ...joinMessage("intern", 810, 400, []), tabId: "tab-1" }),
+        );
+        const reconnected = await world.join(
+            socket(),
+            JoinRoomMessage.fromPartial({ ...joinMessage("intern", 820, 400, []), tabId: "tab-1" }),
+        );
+        expect(again.disconnected).toBe(true);
+        expect(reconnected.getPosition()).toMatchObject({ x: PARKED_POSITION.x });
+
+        // Walking out through the south door releases it.
+        world.updatePosition(reconnected, new Point(800, 1000));
+        expect(reconnected.getPosition()).toMatchObject({ x: 800, y: 1000 });
+    });
+
+    it("no bubble across the west or south wall with an employee inside the archive", async () => {
+        vi.stubEnv("RAYVEN_AREA_BOUNDARY_ENFORCED", "true");
+        const { world } = await room([staffBuilding]);
+        const archive = await world.join(socket(), joinMessage("employee", 16, 400, [EMPLOYEE]));
+        const westWall = await world.join(socket(), joinMessage("intern-west", -16, 400, []));
+        world.updatePosition(westWall, new Point(0, 400));
+        expect(archive.group).toBeUndefined();
+        expect(westWall.group).toBeUndefined();
+
+        const south = await world.join(socket(), joinMessage("employee-south", 800, 880, [EMPLOYEE]));
+        const southWall = await world.join(socket(), joinMessage("intern-south", 800, 910, []));
+        world.updatePosition(southWall, new Point(800, 900));
+        expect(south.group).toBeUndefined();
+        expect(southWall.group).toBeUndefined();
+    });
+});
+
 describe("space admission with the area boundary", () => {
     const roomUrl = "https://office.example.com/~/office/office.wam";
     const meetingArea = (name: string, x: number, y: number) => ({
