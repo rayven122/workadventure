@@ -964,6 +964,10 @@ export class IoSocketController {
                                                 message.message.queryMessage.query.joinSpaceQuery.propertiesToSync,
                                                 {
                                                     signal: abortController.signal,
+                                                    // OPS-479: an older tab sends nothing (0) and never gets caption events.
+                                                    liveCaptionVersion:
+                                                        message.message.queryMessage.query.joinSpaceQuery
+                                                            .liveCaptionVersion,
                                                 },
                                             );
 

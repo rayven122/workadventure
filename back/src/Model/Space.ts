@@ -115,6 +115,11 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     private _nbWatchers = 0;
     /** OPS-479: live captions for this conversation; independent of recording, nothing stored. */
     private readonly liveCaptions: LiveCaptionController;
+    /**
+     * OPS-479: caption version each connection declared when it joined. Kept apart from the
+     * user record so a later client update cannot change it; recording never reads it.
+     */
+    private readonly liveCaptionVersions = new Map<string, number>();
 
     constructor(
         name: string,
@@ -375,6 +380,11 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                     this.getAllUsers()
                         .filter((user) => this.isVerifiedMember(user.uuid))
                         .map((user) => user.spaceUserId),
+                participants: () =>
+                    this.getAllUsers().map((user) => ({
+                        spaceUserId: user.spaceUserId,
+                        liveCaptionVersion: this.liveCaptionVersions.get(user.spaceUserId) ?? 0,
+                    })),
                 send: (receiverUserId, event) =>
                     this.dispatchPrivateEvent({
                         spaceName: this.name,
@@ -395,6 +405,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         try {
             const usersList = this.usersList(sourceWatcher);
             usersList.set(spaceUser.spaceUserId, spaceUser);
+            this.liveCaptionVersions.set(spaceUser.spaceUserId, spaceUser.liveCaptionVersion ?? 0);
             this._nbUsers++;
             if (this.isPublishing(spaceUser)) {
                 this._nbPublishers++;
@@ -403,6 +414,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                 this._nbWatchers = this._nbUsers;
             }
             this._spaceUpdatedSubject.next(this);
+            // OPS-479: every participant counts for captions, filtered or not (an older tab stops them).
+            this.liveCaptions.onMemberAdded(spaceUser.spaceUserId);
 
             if (!this.filterOneUser(spaceUser)) {
                 return;
@@ -422,7 +435,6 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                 Sentry.captureException(e);
                 console.error(e);
             });
-            this.liveCaptions.onMemberAdded(spaceUser.spaceUserId);
             debug(`${this.name} : user => added ${spaceUser.spaceUserId}`);
         } catch (e) {
             console.error("Error while adding user", e);
@@ -604,7 +616,10 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             }
 
             if (user) {
+                if (!this.isUserStillPresentInSpace(user.spaceUserId))
+                    this.liveCaptionVersions.delete(user.spaceUserId);
                 this.liveCaptions.onMemberRemoved(user.spaceUserId);
+                this.liveCaptions.onMemberLeft();
                 this.stopRecordingIfUserCompletelyLeftSpace(user.spaceUserId).catch((error) => {
                     console.error("Error while stopping recording after user removal", error);
                     Sentry.captureException(error);
@@ -955,7 +970,9 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         for (const userId of this.users.get(watcher)?.keys() ?? []) this.forgetAuthenticatedIdentity(userId);
         for (const user of users) this.forgetAuthenticatedIdentity(user.spaceUserId);
         this.communicationManager.handleAutomaticIdentityChanged?.();
+        for (const userId of this.users.get(watcher)?.keys() ?? []) this.liveCaptionVersions.delete(userId);
         this.users.set(watcher, new Map<string, SpaceUser>(users.map((user) => [user.spaceUserId, user])));
+        for (const user of users) this.liveCaptionVersions.set(user.spaceUserId, user.liveCaptionVersion ?? 0);
         this.liveCaptions.onMembershipReset();
     }
 

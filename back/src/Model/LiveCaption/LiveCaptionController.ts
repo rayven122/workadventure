@@ -24,6 +24,11 @@ export interface LiveCaptionSpacePort {
      * bubble or inside the meeting-room area). Watch-only users are never included.
      */
     verifiedMembers(): readonly string[];
+    /**
+     * Every user in the conversation (verified or not, never watch-only) and the live caption
+     * version its connection declared when it joined (0 for an older tab).
+     */
+    participants(): readonly { spaceUserId: string; liveCaptionVersion: number }[];
     send(receiverSpaceUserId: string, event: LiveCaptionEvent): void;
 }
 
@@ -82,6 +87,8 @@ export function hasContainerHeader(audio: Uint8Array, mimeType: string): boolean
     return false;
 }
 const CONTEXT_SIZE = 2;
+/** The contract version a client must declare (JoinSpaceQuery.liveCaptionVersion) to receive caption events. */
+export const LIVE_CAPTION_CLIENT_VERSION = 1;
 
 let nextGeneration = 1;
 
@@ -93,6 +100,8 @@ export class LiveCaptionController {
     private session: Session | undefined;
     private stateRevision = 0;
     private resetGeneration = 0;
+    /** Last IDLE reason told to each participant, so availability is only re-sent on change. */
+    private readonly lastAvailability = new Map<string, string>();
     private readonly memberCounters = new Map<string, number>();
     private readonly now: () => number;
     private readonly report: (code: string) => void;
@@ -128,6 +137,8 @@ export class LiveCaptionController {
         const target = this.space.target();
         if (!target || !config.config.targets.has(target)) return this.replyFailure(sender, "not_target");
         if (this.session) return this.sendStateTo(sender, this.session, "already_active");
+        // Everyone must be told captions are on; a tab that cannot show that blocks the start.
+        if (this.hasUnsupportedParticipant()) return this.replyFailure(sender, "unsupported_client");
         if (!this.deps.capacity.tryOpenSession()) return this.replyFailure(sender, "busy");
         const limits = this.limits;
         const session: Session = {
@@ -222,7 +233,13 @@ export class LiveCaptionController {
     public onMemberAdded(spaceUserId: string): void {
         this.bumpEpoch(spaceUserId);
         const session = this.session;
-        if (session && this.isMember(spaceUserId)) this.sendStateTo(spaceUserId, session, "started");
+        if (session) {
+            // A newcomer who cannot be told (older tab) stops the captions for everyone.
+            if (!this.supports(spaceUserId)) return this.end("unsupported_client");
+            this.sendStateTo(spaceUserId, session, "started");
+            return;
+        }
+        this.announceAvailability();
     }
 
     public onMemberRemoved(spaceUserId: string): void {
@@ -236,16 +253,22 @@ export class LiveCaptionController {
         if (this.space.verifiedMembers().length === 0) this.end("empty");
     }
 
+    /** Without a session, a departure can make captions available (e.g. the older tab left). */
+    public onMemberLeft(): void {
+        if (!this.session) this.announceAvailability();
+    }
+
     /** The pusher resynced the whole user list: no previous membership can be trusted. */
     public onMembershipReset(): void {
         this.resetGeneration++;
         this.memberCounters.clear();
         const session = this.session;
-        if (!session) return;
+        if (!session) return this.announceAvailability();
         session.joined.clear();
         session.notified.clear();
         session.queue = [];
         if (this.space.verifiedMembers().length === 0) return this.end("empty");
+        if (this.hasUnsupportedParticipant()) return this.end("unsupported_client");
         this.broadcast(session, session.state, "resync");
     }
 
@@ -256,6 +279,59 @@ export class LiveCaptionController {
     }
 
     // ---- internals ----
+
+    private supports(spaceUserId: string): boolean {
+        return this.space
+            .participants()
+            .some((p) => p.spaceUserId === spaceUserId && p.liveCaptionVersion >= LIVE_CAPTION_CLIENT_VERSION);
+    }
+
+    private hasUnsupportedParticipant(): boolean {
+        return this.space.participants().some((p) => !(p.liveCaptionVersion >= LIVE_CAPTION_CLIENT_VERSION));
+    }
+
+    /** Participants whose tab can show caption events. Nobody else ever receives one. */
+    private notifiable(): string[] {
+        return this.space
+            .participants()
+            .filter((p) => p.liveCaptionVersion >= LIVE_CAPTION_CLIENT_VERSION)
+            .map((p) => p.spaceUserId);
+    }
+
+    /** Why this receiver may or may not start, or undefined when captions are closed here. */
+    private availability(receiver: string): string | undefined {
+        const config = this.deps.config;
+        const target = this.space.target();
+        if (!config.enabled || !this.deps.gateway || !this.deps.capacity) return undefined;
+        if (!target || !config.config.targets.has(target)) return undefined;
+        if (this.hasUnsupportedParticipant()) return "unsupported_client";
+        if (!this.isMember(receiver)) return "not_member";
+        return "available";
+    }
+
+    /** Tells each notifiable participant whether captions can be started here (only on change). */
+    private announceAvailability(): void {
+        for (const receiver of this.notifiable()) {
+            const reasonCode = this.availability(receiver);
+            if (reasonCode === undefined || this.lastAvailability.get(receiver) === reasonCode) continue;
+            this.lastAvailability.set(receiver, reasonCode);
+            this.space.send(receiver, {
+                $case: "liveCaptionState",
+                liveCaptionState: {
+                    captionSessionId: "",
+                    state: LiveCaptionState.LIVE_CAPTION_STATE_IDLE,
+                    reasonCode,
+                    startedBySpaceUserId: "",
+                    joined: false,
+                    expiresAtMs: 0,
+                    stateRevision: ++this.stateRevision,
+                    shedCount: 0,
+                },
+            });
+        }
+        const present = new Set(this.space.participants().map((p) => p.spaceUserId));
+        for (const id of this.lastAvailability.keys()) if (!present.has(id)) this.lastAvailability.delete(id);
+    }
 
     private isMember(spaceUserId: string): boolean {
         return this.space.verifiedMembers().includes(spaceUserId);
@@ -478,6 +554,7 @@ export class LiveCaptionController {
         >,
     ): void {
         for (const receiver of recipients) {
+            if (!this.supports(receiver)) continue;
             // A caption never reaches someone who has not been told captions are on.
             if (!session.notified.has(receiver)) this.sendStateTo(receiver, session, "started");
             this.space.send(receiver, {
@@ -516,12 +593,13 @@ export class LiveCaptionController {
     }
 
     private sendStateTo(receiver: string, session: Session, reasonCode: string): void {
+        if (!this.supports(receiver)) return;
         session.notified.add(receiver);
         this.space.send(receiver, this.stateMessage(session, receiver, session.state, reasonCode));
     }
 
     private broadcast(session: Session, state: LiveCaptionState, reasonCode: string): void {
-        for (const receiver of this.space.verifiedMembers()) {
+        for (const receiver of this.notifiable()) {
             session.notified.add(receiver);
             this.space.send(receiver, this.stateMessage(session, receiver, state, reasonCode));
         }
@@ -529,6 +607,7 @@ export class LiveCaptionController {
 
     private replyFailure(receiver: string, reasonCode: string): void {
         this.report(`start_rejected_${reasonCode}`);
+        if (!this.supports(receiver)) return;
         this.space.send(
             receiver,
             this.stateMessage(
@@ -556,8 +635,10 @@ export class LiveCaptionController {
         this.deps.capacity?.closeSession();
         this.report(`ended ${reasonCode} shed=${session.shed}`);
         if (!notify) return;
-        for (const receiver of this.space.verifiedMembers()) {
+        for (const receiver of this.notifiable()) {
             this.space.send(receiver, this.stateMessage(session, receiver, state, reasonCode));
         }
+        this.lastAvailability.clear();
+        this.announceAvailability();
     }
 }
