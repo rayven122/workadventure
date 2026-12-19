@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BackToPusherSpaceMessage, FilterType, PrivateEvent, PublicEvent, SpaceUser } from "@workadventure/messages";
 import { mock } from "vitest-mock-extended";
-import { Space } from "../src/Model/Space";
+import { knownBotSubjects, Space } from "../src/Model/Space";
 import type { SpacesWatcher } from "../src/Model/SpacesWatcher";
 import type { EventProcessor } from "../src/Model/EventProcessor";
 
@@ -47,6 +47,44 @@ describe("Space with filter", () => {
         const user = SpaceUser.fromPartial({ spaceUserId: "bot", uuid: "bot@example.test", isLogged: true });
         await space.handleQuery(watcher, { id: 1, spaceName: space.name, query: { $case: "addSpaceUserQuery", addSpaceUserQuery: { spaceName: space.name, user, filterType: FilterType.ALL_USERS, authenticatedSubject: "service:bot" } } });
         expect(space.getAuthenticatedSubject("bot")).toBeUndefined();
+        space.destroy();
+    });
+
+    it("parses only exact configured bot client ids", () => {
+        expect([...knownBotSubjects(" a.access , ,b.access")]).toEqual(["service:a.access", "service:b.access"]);
+        expect(knownBotSubjects(undefined).size).toBe(0);
+        expect(knownBotSubjects("").size).toBe(0);
+    });
+
+    it("marks only a logged-in, configured bot subject as a non-person participant", async () => {
+        vi.stubEnv("RAYVEN_RECORDING_KNOWN_BOT_SERVICE_CLIENT_IDS", "mika.access");
+        const space = new Space("known-bot", FilterType.ALL_USERS, mock<EventProcessor>(), [], "world");
+        const watcher = mock<SpacesWatcher>({ id: "watcher", write: vi.fn() });
+        space.addWatcher(watcher);
+        const add = (id: number, user: SpaceUser, authenticatedSubject?: string) =>
+            space.handleQuery(watcher, { id, spaceName: space.name, query: { $case: "addSpaceUserQuery", addSpaceUserQuery: { spaceName: space.name, user, filterType: FilterType.ALL_USERS, authenticatedSubject } } });
+        await add(1, SpaceUser.fromPartial({ spaceUserId: "mika", uuid: "mika-uuid", isLogged: true }), "service:mika.access");
+        await add(2, SpaceUser.fromPartial({ spaceUserId: "other", uuid: "other-uuid", isLogged: true }), "service:other.access");
+        await add(3, SpaceUser.fromPartial({ spaceUserId: "anon", uuid: "anon-uuid", isLogged: false }), "service:mika.access");
+        await add(4, SpaceUser.fromPartial({ spaceUserId: "person", uuid: "person-uuid", isLogged: true }), "user:mika.access");
+        expect(space.isKnownBotParticipant("mika")).toBe(true);
+        expect(space.getAuthenticatedSubject("mika")).toBeUndefined();
+        expect(space.isKnownBotParticipant("other")).toBe(false);
+        expect(space.isKnownBotParticipant("anon")).toBe(false);
+        expect(space.isKnownBotParticipant("person")).toBe(false);
+        space.removeUser(watcher, "mika");
+        expect(space.isKnownBotParticipant("mika")).toBe(false);
+        space.destroy();
+    });
+
+    it("keeps the anonymous diagnostic for a non-person subject", async () => {
+        const space = new Space("bot-signal", FilterType.ALL_USERS, mock<EventProcessor>(), [], "world");
+        const watcher = mock<SpacesWatcher>({ id: "watcher", write: vi.fn() });
+        space.addWatcher(watcher);
+        const user = SpaceUser.fromPartial({ spaceUserId: "bot", uuid: "bot-uuid", isLogged: true });
+        await space.handleQuery(watcher, { id: 1, spaceName: space.name, query: { $case: "addSpaceUserQuery", addSpaceUserQuery: { spaceName: space.name, user, filterType: FilterType.ALL_USERS, authenticatedSubject: "service:bot" } } });
+        const signals = (space as unknown as { recordingIdentitySignals: Map<string, unknown> }).recordingIdentitySignals;
+        expect(signals.get("bot")).toEqual({ subjectPresent: true, subjectUserPrefixed: false, emailPresent: false });
         space.destroy();
     });
 
