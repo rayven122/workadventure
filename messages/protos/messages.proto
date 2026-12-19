@@ -1243,6 +1243,9 @@ message PrivateSpaceEvent {
     RecordingUnexpectedlyStoppedPrivateMessage recordingUnexpectedlyStoppedMessage = 23;
     AutomaticAudioInvitationMessage automaticAudioInvitationMessage = 24;
     AutomaticAudioDisconnectMessage automaticAudioDisconnectMessage = 25;
+    /** Live captions: issued by the back only. The pusher rejects these from a client. */
+    LiveCaptionStateMessage liveCaptionState = 26;
+    LiveCaptionSegmentMessage liveCaptionSegment = 27;
   }
 }
 
@@ -1311,7 +1314,88 @@ message BackEventMessage {
 message BackEvent {
   oneof event {
     MeetingConnectionRestartMessage meetingConnectionRestartMessage = 2;
+    LiveCaptionStartRequest liveCaptionStart = 3;
+    LiveCaptionStopRequest liveCaptionStop = 4;
+    LiveCaptionJoinRequest liveCaptionJoin = 5;
+    LiveCaptionAudioChunk liveCaptionAudio = 6;
   }
+}
+
+/**
+ * Live captions (docs/agent/live-caption.md). Audio and text are never stored or logged.
+ * Client -> back requests travel as BackEvent; the pusher only forwards them for a space member.
+ */
+message LiveCaptionStartRequest {
+}
+
+message LiveCaptionStopRequest {
+  string captionSessionId = 1;
+}
+
+/** The sender's own consent to have their speech captioned. Viewing captions needs no join. */
+message LiveCaptionJoinRequest {
+  string captionSessionId = 1;
+  bool joined = 2;
+}
+
+/** One utterance of the sender's own microphone, independently decodable. */
+message LiveCaptionAudioChunk {
+  string captionSessionId = 1;
+  uint32 sequence = 2;
+  bytes audio = 3;
+  string mimeType = 4;
+  uint32 durationMs = 5;
+}
+
+enum LiveCaptionState {
+  LIVE_CAPTION_STATE_UNSPECIFIED = 0;
+  /** Sent to everyone before any speech is processed: show the notice. */
+  LIVE_CAPTION_STATE_STARTING = 1;
+  LIVE_CAPTION_STATE_ACTIVE = 2;
+  /** Temporarily not processing (internal speech service busy); resumes by itself. */
+  LIVE_CAPTION_STATE_PAUSED = 3;
+  LIVE_CAPTION_STATE_STOPPED = 4;
+  LIVE_CAPTION_STATE_FAILED = 5;
+}
+
+message LiveCaptionStateMessage {
+  string captionSessionId = 1;
+  LiveCaptionState state = 2;
+  /** Safe code only, e.g. started, stopped, expired, idle, empty, disabled, busy, unavailable, joined, left. */
+  string reasonCode = 3;
+  string startedBySpaceUserId = 4;
+  /** Whether the receiver's own speech is being captioned. */
+  bool joined = 5;
+  uint64 expiresAtMs = 6;
+  /** Increases on every state change of a session; a client drops a lower revision. */
+  uint32 stateRevision = 7;
+  /** Utterances dropped by load control since the session started. */
+  uint32 shedCount = 8;
+}
+
+enum LiveCaptionTranslationStatus {
+  LIVE_CAPTION_TRANSLATION_STATUS_UNSPECIFIED = 0;
+  LIVE_CAPTION_TRANSLATION_STATUS_PENDING = 1;
+  LIVE_CAPTION_TRANSLATION_STATUS_DONE = 2;
+  LIVE_CAPTION_TRANSLATION_STATUS_FAILED = 3;
+  /** The source language is neither ja nor en, or the text needs no translation. */
+  LIVE_CAPTION_TRANSLATION_STATUS_SKIPPED = 4;
+}
+
+message LiveCaptionSegmentMessage {
+  string captionSessionId = 1;
+  string segmentId = 2;
+  /** Increases for the same segment (source text first, then the translation). */
+  uint32 revision = 3;
+  bool isFinal = 4;
+  string speakerSpaceUserId = 5;
+  /** "ja", "en" or empty when unknown. */
+  string sourceLanguage = 6;
+  string sourceText = 7;
+  string targetLanguage = 8;
+  string translatedText = 9;
+  LiveCaptionTranslationStatus translationStatus = 10;
+  uint64 spokenAtMs = 11;
 }
 
 message PrivateEvent {
