@@ -1,3 +1,5 @@
+import { isDeferredAudioStart } from "./RecordingFailure";
+
 /**
  * Reconciles automatic audio sessions against a trusted membership snapshot.
  * A caller must supply identities obtained from its authenticated server-side
@@ -36,8 +38,12 @@ export interface AudioLifecycleDriver {
     stop(options: { quarantine: true; onStopped?: () => void }): Promise<void>;
 }
 
+/** OPS-490: consecutive deferred starts allowed before the lifecycle gives up as before. */
+export const MAX_DEFERRED_AUDIO_STARTS = 3;
+
 export class AutomaticAudioLifecycle {
     private activeKey: string | undefined;
+    private deferredStarts = 0;
     private pending = Promise.resolve();
     private failed = false;
     /** Which driver call put this lifecycle into the failed state (for reason codes only). */
@@ -124,7 +130,11 @@ export class AutomaticAudioLifecycle {
         try {
             await this.driver.start(ordered);
             this.activeKey = nextKey;
+            this.deferredStarts = 0;
         } catch (error) {
+            // OPS-490: only a start proven to have requested nothing remote may be evaluated
+            // again, and only a bounded number of times in a row.
+            if (isDeferredAudioStart(error) && ++this.deferredStarts < MAX_DEFERRED_AUDIO_STARTS) throw error;
             // A failed request may have started Egress remotely. Never retry in
             // this instance until an external reconciliation proves it stopped.
             this.failed = true;

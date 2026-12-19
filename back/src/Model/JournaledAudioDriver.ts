@@ -1,5 +1,6 @@
 import type { AudioLifecycleDriver, AudioParticipant } from "./AutomaticAudioLifecycle";
 import type { AutomaticAudioJournal, QuarantinedAudioProof, RecordingSchedule } from "./AutomaticAudioJournal";
+import { DeferredAudioStart } from "./RecordingFailure";
 
 /**
  * Coordinates recording with a durable quarantine journal. The journal is not
@@ -66,13 +67,22 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         this.evidencePoisoned = false;
         this.lastMembers = this.membersKey(participants);
         if (this.membershipRevision() !== revision) {
-            this.failed = true;
+            let intentClosed = false;
             try {
                 await journal.dirty();
+                intentClosed = true;
             } catch {
                 /* leave intent for reconciliation */
             }
-            throw new Error("audio_membership_changed_before_start");
+            if (!intentClosed) {
+                this.failed = true;
+                throw new Error("audio_membership_changed_before_start");
+            }
+            // OPS-490: no Egress was requested and the intent is closed as dirty, so this
+            // driver holds nothing remote. A later start uses a new journal and recordingId.
+            this.current = undefined;
+            this.lastMembers = "";
+            throw new DeferredAudioStart();
         }
         if (this.observeStartedBoundary) {
             try {

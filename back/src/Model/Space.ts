@@ -395,8 +395,12 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public updateUser(sourceWatcher: SpacesWatcher, spaceUser: SpaceUser, updateMask: string[]) {
-        this.audioMembershipRevision++;
-        if (updateMask.includes("uuid") || updateMask.includes("isLogged")) {
+        // OPS-490: the revision guards who is in the recording and as whom. A state-only update
+        // (microphone, camera, availability...) changes neither, so it must not abort a start.
+        // Identity changes and filter entries/exits still count; removal paths count on their own.
+        const identityChanged = updateMask.includes("uuid") || updateMask.includes("isLogged");
+        if (identityChanged) this.audioMembershipRevision++;
+        if (identityChanged) {
             this.forgetAuthenticatedIdentity(spaceUser.spaceUserId);
             this.communicationManager.handleAutomaticIdentityChanged?.();
         }
@@ -420,6 +424,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             deepmergeInto(user, updateValues);
 
             const newFilter = this.filterOneUser(user);
+            if (!identityChanged && oldFilter !== newFilter) this.audioMembershipRevision++;
 
             usersList.set(spaceUser.spaceUserId, user);
 
