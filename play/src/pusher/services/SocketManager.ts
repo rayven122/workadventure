@@ -463,7 +463,7 @@ export class SocketManager implements ZoneEventListener {
         localSpaceName: string,
         filterType: FilterType,
         propertiesToSync: string[],
-        options: { signal: AbortSignal },
+        options: { signal: AbortSignal; liveCaptionVersion?: number },
     ): Promise<void> {
         const socketData = client.getUserData();
 
@@ -511,7 +511,7 @@ export class SocketManager implements ZoneEventListener {
 
         const joinPromise = (async () => {
             try {
-                await space.forwarder.registerUser(client, filterType);
+                await space.forwarder.registerUser(client, filterType, options.liveCaptionVersion ?? 0);
                 if (options.signal.aborted) {
                     // The user has aborted the request, we should not add them to the space
                     await space.forwarder.unregisterUser(client);

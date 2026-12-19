@@ -34,7 +34,12 @@ type Written = {
         $case: string;
         privateEvent?: {
             receiverUserId: string;
-            spaceEvent?: { event?: { $case: string; liveCaptionState?: { state: number; captionSessionId: string } } };
+            spaceEvent?: {
+                event?: {
+                    $case: string;
+                    liveCaptionState?: { state: number; captionSessionId: string; reasonCode: string };
+                };
+            };
         };
     };
 };
@@ -48,7 +53,7 @@ function privateCaptionEvents(write: ReturnType<typeof vi.fn>) {
 }
 
 describe("Space live captions (OPS-479)", () => {
-    it("reaches only verified members of the conversation, never watch-only or unverified users", () => {
+    it("tells every participant whose tab supports captions, never a watch-only user", () => {
         const verified = new Set(["uuid-a", "uuid-b"]);
         const space = new Space(
             "world.meeting",
@@ -68,7 +73,10 @@ describe("Space live captions (OPS-479)", () => {
             ["b", "uuid-b"],
             ["guest", "uuid-guest"],
         ])
-            space.addUser(watcher, SpaceUser.fromPartial({ spaceUserId: id, uuid, isLogged: true }));
+            space.addUser(
+                watcher,
+                SpaceUser.fromPartial({ spaceUserId: id, uuid, isLogged: true, liveCaptionVersion: 1 }),
+            );
         space.addUserToNotify(watcher, SpaceUser.fromPartial({ spaceUserId: "watcher-only", uuid: "uuid-w" }));
         write.mockClear();
 
@@ -78,21 +86,41 @@ describe("Space live captions (OPS-479)", () => {
             backEvent: { event: { $case: "liveCaptionStart", liveCaptionStart: {} } },
         });
         const events = privateCaptionEvents(write);
-        expect(new Set(events.map((e) => e?.receiverUserId))).toEqual(new Set(["a", "b"]));
+        // The unverified guest is in the conversation, so it is told too (it never gets captions).
+        expect(new Set(events.map((e) => e?.receiverUserId))).toEqual(new Set(["a", "b", "guest"]));
         expect(events.map((e) => e?.spaceEvent?.event?.liveCaptionState?.state)).toEqual([
-            LiveCaptionState.LIVE_CAPTION_STATE_STARTING,
-            LiveCaptionState.LIVE_CAPTION_STATE_STARTING,
-            LiveCaptionState.LIVE_CAPTION_STATE_ACTIVE,
-            LiveCaptionState.LIVE_CAPTION_STATE_ACTIVE,
+            ...Array<number>(3).fill(LiveCaptionState.LIVE_CAPTION_STATE_STARTING),
+            ...Array<number>(3).fill(LiveCaptionState.LIVE_CAPTION_STATE_ACTIVE),
         ]);
 
-        // Leaving the space ends the session once no verified member remains.
+        // An older tab (no declared version) joining mid-session stops captions and gets nothing.
         write.mockClear();
-        space.removeUser(watcher, "b");
-        verified.delete("uuid-b");
-        space.removeUser(watcher, "a");
-        verified.delete("uuid-a");
-        expect(privateCaptionEvents(write)).toHaveLength(0);
+        space.addUser(watcher, SpaceUser.fromPartial({ spaceUserId: "old-tab", uuid: "uuid-a", isLogged: true }));
+        const stopped = privateCaptionEvents(write);
+        expect(stopped.some((e) => e?.receiverUserId === "old-tab")).toBe(false);
+        expect(
+            stopped
+                .filter(
+                    (e) =>
+                        e?.spaceEvent?.event?.liveCaptionState?.state === LiveCaptionState.LIVE_CAPTION_STATE_STOPPED,
+                )
+                .map((e) => e?.receiverUserId)
+                .sort(),
+        ).toEqual(["a", "b", "guest"]);
+
+        // A client update cannot turn the older tab into a supported one.
+        space.updateUser(watcher, SpaceUser.fromPartial({ spaceUserId: "old-tab", liveCaptionVersion: 1 }), [
+            "liveCaptionVersion",
+        ]);
+        write.mockClear();
+        space.handleBackEvent({
+            spaceName: space.name,
+            senderUserId: "a",
+            backEvent: { event: { $case: "liveCaptionStart", liveCaptionStart: {} } },
+        });
+        const refused = privateCaptionEvents(write);
+        expect(refused.map((e) => e?.receiverUserId)).toEqual(["a"]);
+        expect(refused[0]?.spaceEvent?.event?.liveCaptionState?.state).toBe(LiveCaptionState.LIVE_CAPTION_STATE_FAILED);
         space.destroy();
     });
 

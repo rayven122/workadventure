@@ -92,6 +92,19 @@ back→クライアント（`PrivateSpaceEvent` の `oneof`、受け手ひとり
 - 参加は通知を見た本人の操作。参加中でもマイクを切っているあいだは送らない。会話を出たら送りかけの断片を捨てる。
 - `captionSessionId` が今のセッションと違うもの、`stateRevision` が古い状態、同じ `segmentId` で `revision` が古いもの、`STOPPED`・`FAILED` のあとの発話は捨てる。
 
+## 古いタブ（字幕に対応していない画面）との共存
+
+本番（7377527）の proto で復号すると、`liveCaptionState`・`liveCaptionSegment` は中身の無い `spaceEvent` になり、古い front は `Space.dispatchPrivateMessage` で「Received a message without event」を投げて通知を出せない。全員への通知が守れないので、次のように扱う。
+
+- クライアントは `JoinSpaceQuery.liveCaptionVersion`（`optional`、今は 1）で対応を申告し、pusher が `SpaceUser.liveCaptionVersion` に写して back に渡す（0〜1000 に丸める）。古いタブ・古い pusher では未設定（0）になる。古い back・古いタブはこの項目を黙って捨てるので、例外にはならない。
+- back は申告の値を入室時に別の表に持ち、あとのクライアントの更新では変えない。録音の判定・参加者の版（`audioMembershipRevision`）には関わらない。
+- 会話の space にいる全員（未ログインの人を含み、watch だけの人は除く）が 1 以上のときだけ開始できる。1 人でも 0 なら `FAILED`（`unsupported_client`）を開始した人だけに返す。
+- 字幕中に 0 の人が途中参加・再接続・同期で入ったら、その人には何も送らずに止め、ほかの人に `STOPPED`（`unsupported_client`）を送る。
+- 状態は対応している参加者全員に送る（未ログインの人にも送る）。発話は確かめた参加者だけに送る。0 の人には何も送らない。
+- 使えるかどうかの知らせ: セッションが無いとき、back は対応している人に `IDLE`（enum 6、`captionSessionId` は空）を送る。`reasonCode` は `available`・`unsupported_client`・`not_member` のどれかで、変わったときだけ送る。機能が無効か対象外なら何も送らない。クライアントは `IDLE`/`available` か `ACTIVE` を受けるまで、開始ボタンを出さず、BackEvent も送らない。これで古い back には新しい BackEvent が届かない。
+- pusher も、受け手の `liveCaptionVersion` が 1 未満なら字幕のイベントを捨てる（二重の柵）。
+- `stateRevision` は space ごとに 1 つの番号で、その space の中で単調に増える（`IDLE` も同じ番号を使う）。
+
 ## 中継（meeting-speech-gateway）との契約
 
 - 呼ぶ先: `RAYVEN_LIVE_CAPTION_GATEWAY_URL`（`http://meeting-speech-gateway.attendee.svc.cluster.local:3000` だけを許す。ほかのホスト・ポート・パス・資格情報・クエリなら機能を閉じる）に、WA 専用の口 `/workadventure/v1/audio/transcriptions`（multipart の `file`＝`chunk.webm` など、`response_format=verbose_json`。`model` と `language` は送らず中継の既定と自動判定）と `/workadventure/v1/translations`（`{items:[{text, context}]}` を 1 件ずつ）。
