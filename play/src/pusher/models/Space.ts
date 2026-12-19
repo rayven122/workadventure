@@ -368,8 +368,13 @@ export class Space implements SpaceForSpaceConnectionInterface {
             throw new Error(`spaceUser not found for message spaceUserId ${messageSpaceUserId}`);
         }
 
+        // OPS-485: tags are the server-assigned role (area boundary); a client never changes its own.
+        const changedFields = updateSpaceUserMessage.updateMask.filter((field) => field !== "tags");
+        if (changedFields.length === 0) {
+            return null;
+        }
         return {
-            changedFields: updateSpaceUserMessage.updateMask,
+            changedFields,
             partialSpaceUser: updateSpaceUserMessage.user,
         };
     }

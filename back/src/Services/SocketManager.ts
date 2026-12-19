@@ -50,6 +50,7 @@ import type {
     BackEventMessage,
     ConnectToRoomMessage,
     HandleLivekitWebhookRequest,
+    SpaceUser,
 } from "@workadventure/messages";
 import {
     AnswerMessage,
@@ -71,6 +72,7 @@ import type { UserSocket } from "../Model/User";
 import { User } from "../Model/User";
 import { proximityGroupSpaceName } from "../Model/ProximitySpaceName";
 import { findMeetingRoomArea, isVerifiedMeetingRoomMember } from "../Model/MeetingRoomArea";
+import { canStandAt, canUseArea } from "../Model/AreaBoundary";
 import { ProtobufUtils } from "../Model/Websocket/ProtobufUtils";
 import { Group } from "../Model/Group";
 import { GROUP_RADIUS, MINIMUM_DISTANCE } from "../Enum/EnvironmentVariable";
@@ -1502,6 +1504,7 @@ export class SocketManager {
                 initialTarget !== "bubble" &&
                     this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName)?.mapUnavailable === true,
                 probe,
+                (spaceUser) => this.isAdmittedByAreaBoundary(joinSpaceMessage, localSpaceName, spaceUser),
             );
             this.spaces.set(joinSpaceMessage.spaceName, space);
             clientEventsEmitter.newSpaceSubject.next(space);
@@ -1520,6 +1523,28 @@ export class SocketManager {
             pusher.unwatchSpace(space.name);
             throw e;
         }
+    }
+
+    /**
+     * OPS-485: re-read on every admission from server-held state (room, map and bubbles), never from the client.
+     * A bubble that holds someone standing in a zone the user cannot enter, or a meeting-room area overlapping
+     * such a zone, is closed to that user. Tags are the ones the pusher set from the trusted role source.
+     */
+    private isAdmittedByAreaBoundary(
+        joinSpaceMessage: JoinSpaceMessage,
+        localSpaceName: string | undefined,
+        spaceUser: SpaceUser,
+    ): boolean {
+        if (localSpaceName === undefined || !joinSpaceMessage.roomUrl) return true;
+        const room = this.resolvedRooms.get(joinSpaceMessage.roomUrl);
+        const zones = room?.boundaryZones() ?? [];
+        if (zones.length === 0) return true;
+        const group = this.proximityGroups.get(localSpaceName);
+        if (group) {
+            return group.getUsers().every((member) => canStandAt(zones, member.getPosition(), spaceUser.tags));
+        }
+        const area = this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName)?.area;
+        return area === undefined || canUseArea(zones, area, spaceUser.tags);
     }
 
     /**
