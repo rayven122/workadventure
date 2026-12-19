@@ -1,4 +1,5 @@
 import type { Subscription } from "rxjs";
+import type { Readable, Unsubscriber } from "svelte/store";
 import type { LiveCaptionSegmentMessage, LiveCaptionStateMessage } from "@workadventure/messages";
 import { LiveCaptionState, LiveCaptionTranslationStatus } from "@workadventure/messages";
 import type { SpaceInterface } from "../SpaceInterface";
@@ -12,6 +13,20 @@ import type {
     LiveCaptionTranslationStatus as CaptionTranslationStatus,
 } from "../../Stores/LiveCaptionStore";
 import { liveCaptionStore } from "../../Stores/LiveCaptionStore";
+import type { UtteranceRecorderFactory } from "./LiveCaptionAudioSender";
+import { LiveCaptionAudioSender } from "./LiveCaptionAudioSender";
+
+/** OPS-488: the conversation microphone, as seen by the caption sender. */
+export interface LiveCaptionMicrophoneState {
+    microphoneOn: boolean;
+    track: MediaStreamTrack | undefined;
+    speaking: boolean;
+}
+
+export interface LiveCaptionAudioOptions {
+    microphone: Readable<LiveCaptionMicrophoneState>;
+    createRecorder: UtteranceRecorderFactory;
+}
 
 /** OPS-478: what the caption panel may do for one joined space. */
 export interface LiveCaptionControls {
@@ -116,13 +131,23 @@ export function toLiveCaptionSegmentUpdate(message: LiveCaptionSegmentMessage): 
  */
 export class LiveCaptionBinding {
     private readonly subscriptions: Subscription[];
+    private readonly unsubscribers: Unsubscriber[] = [];
     private readonly spaceName: string;
     private destroyed = false;
+    /**
+     * The session for which the user pressed "caption my speech" in this space, since joining it.
+     * Never restored after a reconnect or re-entry: the user has to choose again.
+     */
+    private joinedSessionId: string | undefined;
+    private readonly audioSender: LiveCaptionAudioSender | undefined;
+    /** Sessions for which this client already told the back it does not caption its speech. */
+    private readonly leftSessionIds = new Set<string>();
 
     constructor(
         private readonly space: LiveCaptionSpace,
         private readonly store: LiveCaptionStore = liveCaptionStore,
         private readonly controls: Map<string, LiveCaptionControls> = liveCaptionControls,
+        audio?: LiveCaptionAudioOptions,
     ) {
         this.spaceName = space.getName();
         // Controls first: the panel reads them when the store announces the space.
@@ -154,6 +179,74 @@ export class LiveCaptionBinding {
                 this.store.applySegment(this.spaceName, segmentUpdate, speakerIsMember);
             }),
         ];
+
+        if (audio) {
+            this.audioSender = new LiveCaptionAudioSender({
+                createRecorder: audio.createRecorder,
+                send: (chunk) =>
+                    this.emit({
+                        $case: "liveCaptionAudio",
+                        liveCaptionAudio: {
+                            captionSessionId: chunk.sessionId,
+                            sequence: chunk.sequence,
+                            audio: chunk.audio,
+                            mimeType: chunk.mimeType,
+                            durationMs: chunk.durationMs,
+                        },
+                    }),
+            });
+            let microphone: LiveCaptionMicrophoneState = { microphoneOn: false, track: undefined, speaking: false };
+            this.unsubscribers.push(
+                audio.microphone.subscribe((value) => {
+                    microphone = value;
+                    this.updateAudio(microphone);
+                }),
+                this.store.subscribe(() => this.updateAudio(microphone)),
+            );
+        }
+    }
+
+    private updateAudio(microphone: LiveCaptionMicrophoneState): void {
+        const session = this.store.getSession(this.spaceName);
+        // The user's choice lives for the whole running session (they may join while it is still starting).
+        const running =
+            session !== undefined &&
+            (session.status === "starting" || session.status === "active" || session.status === "paused");
+        if (session && this.joinedSessionId !== undefined && this.joinedSessionId !== session.sessionId) {
+            // A new session needs a new explicit choice.
+            this.joinedSessionId = undefined;
+        }
+        if (!running) {
+            this.joinedSessionId = undefined;
+        }
+        if (session && running && session.joined && this.joinedSessionId === undefined) {
+            // The back still counts this user in (e.g. after a reconnect), but they did not choose it here:
+            // never rejoin automatically.
+            this.leaveOnBackOnce(session.sessionId);
+        }
+        this.audioSender?.update({
+            sessionId: running ? session.sessionId : undefined,
+            // Only while active: before (starting) and while paused the back does not process audio.
+            joinedOnBack: session?.status === "active" && session.joined,
+            joinedLocally: session !== undefined && this.joinedSessionId === session.sessionId,
+            microphoneOn: microphone.microphoneOn,
+            track: microphone.track,
+            speaking: microphone.speaking,
+        });
+    }
+
+    private leaveOnBackOnce(sessionId: string): void {
+        if (this.leftSessionIds.has(sessionId)) {
+            return;
+        }
+        this.leftSessionIds.add(sessionId);
+        this.emit({ $case: "liveCaptionJoin", liveCaptionJoin: { captionSessionId: sessionId, joined: false } });
+    }
+
+    private emit(event: Parameters<LiveCaptionSpace["emitBackEvent"]>[0]["event"]): void {
+        if (!this.destroyed) {
+            this.space.emitBackEvent({ event });
+        }
     }
 
     setInConversation(inConversation: boolean): void {
@@ -164,19 +257,19 @@ export class LiveCaptionBinding {
 
     destroy(): void {
         this.destroyed = true;
+        this.audioSender?.destroy();
         for (const subscription of this.subscriptions) {
             subscription.unsubscribe();
+        }
+        for (const unsubscribe of this.unsubscribers) {
+            unsubscribe();
         }
         this.store.removeSpace(this.spaceName);
         this.controls.delete(this.spaceName);
     }
 
     private createControls(): LiveCaptionControls {
-        const emit = (event: Parameters<LiveCaptionSpace["emitBackEvent"]>[0]["event"]) => {
-            if (!this.destroyed) {
-                this.space.emitBackEvent({ event });
-            }
-        };
+        const emit = (event: Parameters<LiveCaptionSpace["emitBackEvent"]>[0]["event"]) => this.emit(event);
         // OPS-499: nothing is sent before the back said captions work here (IDLE "available", or a
         // session it runs). An older back never hears of captions at all.
         const isCurrentSession = (sessionId: string) => {
@@ -197,9 +290,15 @@ export class LiveCaptionBinding {
                 }
             },
             setJoined: (sessionId, joined) => {
-                if (isCurrentSession(sessionId)) {
-                    emit({ $case: "liveCaptionJoin", liveCaptionJoin: { captionSessionId: sessionId, joined } });
+                if (!isCurrentSession(sessionId)) {
+                    return;
                 }
+                // The explicit choice of this user, in this space, for this session only.
+                this.joinedSessionId = joined ? sessionId : undefined;
+                if (joined) {
+                    this.leftSessionIds.delete(sessionId);
+                }
+                emit({ $case: "liveCaptionJoin", liveCaptionJoin: { captionSessionId: sessionId, joined } });
             },
             speakerName: (spaceUserId) => this.space.getSpaceUserBySpaceUserId(spaceUserId)?.name,
             isMe: (spaceUserId) => spaceUserId === this.space.mySpaceUserId,

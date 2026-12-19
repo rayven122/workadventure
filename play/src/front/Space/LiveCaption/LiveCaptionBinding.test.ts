@@ -1,10 +1,11 @@
 import { Subject } from "rxjs";
-import { get } from "svelte/store";
-import { describe, expect, it, vi } from "vitest";
+import { get, writable } from "svelte/store";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LiveCaptionSegmentMessage, LiveCaptionStateMessage } from "@workadventure/messages";
 import { LiveCaptionState, LiveCaptionTranslationStatus } from "@workadventure/messages";
 import { createLiveCaptionStore, liveCaptionViewStore } from "../../Stores/LiveCaptionStore";
-import type { LiveCaptionControls, LiveCaptionSpace } from "./LiveCaptionBinding";
+import type { LiveCaptionControls, LiveCaptionMicrophoneState, LiveCaptionSpace } from "./LiveCaptionBinding";
+import { SILENCE_END_MS } from "./LiveCaptionAudioSender";
 import {
     LiveCaptionBinding,
     liveCaptionVersionToDeclare,
@@ -213,5 +214,210 @@ describe("LiveCaptionBinding", () => {
         expect(roomControls?.speakerName("other")).toBe("Synthetic other");
         expect(roomControls?.isMe("me")).toBe(true);
         expect(roomControls?.isMe("other")).toBe(false);
+    });
+
+    describe("sending the user's own speech (OPS-488)", () => {
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        function setupWithMicrophone() {
+            vi.useFakeTimers();
+            const fake = createFakeSpace();
+            const store = createLiveCaptionStore();
+            const controls = new Map<string, LiveCaptionControls>();
+            const microphone = writable<LiveCaptionMicrophoneState>({
+                microphoneOn: true,
+                track: { enabled: true, readyState: "live" } as MediaStreamTrack,
+                speaking: false,
+            });
+            const createRecorder = vi.fn(() => ({
+                mimeType: "audio/webm;codecs=opus",
+                finish: () => Promise.resolve(new Blob([new Uint8Array(10)])),
+                abort: vi.fn(),
+            }));
+            const binding = new LiveCaptionBinding(fake.space, store, controls, { microphone, createRecorder });
+            return { ...fake, store, controls, microphone, createRecorder, binding };
+        }
+
+        async function speakOnce(microphone: ReturnType<typeof setupWithMicrophone>["microphone"]) {
+            microphone.update((m) => ({ ...m, speaking: true }));
+            vi.setSystemTime(Date.now() + 2_000);
+            microphone.update((m) => ({ ...m, speaking: false }));
+            await vi.advanceTimersByTimeAsync(SILENCE_END_MS);
+        }
+
+        const audioEvents = (emitBackEvent: ReturnType<typeof vi.fn>) =>
+            emitBackEvent.mock.calls.filter(([message]) => message.event.$case === "liveCaptionAudio");
+
+        it("sends audio only after the user explicitly joined and the back confirmed it", async () => {
+            const { stateSubject, microphone, controls, emitBackEvent } = setupWithMicrophone();
+            stateSubject.next({ liveCaptionState: stateMessage() });
+            await speakOnce(microphone);
+            expect(audioEvents(emitBackEvent)).toHaveLength(0);
+
+            controls.get("room-a")?.setJoined("session-1", true);
+            await speakOnce(microphone);
+            expect(audioEvents(emitBackEvent)).toHaveLength(0);
+
+            stateSubject.next({ liveCaptionState: stateMessage({ stateRevision: 2, joined: true }) });
+            await speakOnce(microphone);
+            expect(audioEvents(emitBackEvent)).toHaveLength(1);
+        });
+
+        it("does not rejoin automatically after a reconnect, and tells the back the user is not joined", async () => {
+            const { stateSubject, microphone, emitBackEvent } = setupWithMicrophone();
+            // A new binding (after re-entry or reconnect) receives a state saying the user is still joined.
+            stateSubject.next({ liveCaptionState: stateMessage({ joined: true }) });
+            await speakOnce(microphone);
+
+            expect(audioEvents(emitBackEvent)).toHaveLength(0);
+            expect(emitBackEvent.mock.calls.map(([message]) => message.event)).toContainEqual({
+                $case: "liveCaptionJoin",
+                liveCaptionJoin: { captionSessionId: "session-1", joined: false },
+            });
+        });
+
+        it("needs a new explicit choice for a new session", async () => {
+            const { stateSubject, microphone, controls, emitBackEvent } = setupWithMicrophone();
+            stateSubject.next({ liveCaptionState: stateMessage() });
+            controls.get("room-a")?.setJoined("session-1", true);
+            stateSubject.next({
+                liveCaptionState: stateMessage({ captionSessionId: "session-2", joined: true, stateRevision: 1 }),
+            });
+            await speakOnce(microphone);
+
+            expect(audioEvents(emitBackEvent)).toHaveLength(0);
+        });
+
+        it("sends nothing while starting or paused, drops the utterance in progress, and resumes without a new join", async () => {
+            const { stateSubject, microphone, controls, createRecorder, emitBackEvent } = setupWithMicrophone();
+            stateSubject.next({
+                liveCaptionState: stateMessage({ state: LiveCaptionState.LIVE_CAPTION_STATE_STARTING }),
+            });
+            controls.get("room-a")?.setJoined("session-1", true);
+            stateSubject.next({
+                liveCaptionState: stateMessage({
+                    stateRevision: 2,
+                    joined: true,
+                    state: LiveCaptionState.LIVE_CAPTION_STATE_STARTING,
+                }),
+            });
+            await speakOnce(microphone);
+            expect(audioEvents(emitBackEvent)).toHaveLength(0);
+
+            stateSubject.next({ liveCaptionState: stateMessage({ stateRevision: 3, joined: true }) });
+            // Speaking when the service becomes busy: the utterance in progress is thrown away.
+            microphone.update((m) => ({ ...m, speaking: true }));
+            stateSubject.next({
+                liveCaptionState: stateMessage({
+                    stateRevision: 4,
+                    joined: true,
+                    state: LiveCaptionState.LIVE_CAPTION_STATE_PAUSED,
+                    reasonCode: "busy",
+                }),
+            });
+            const inProgress = createRecorder.mock.results.at(-1)?.value as { abort: ReturnType<typeof vi.fn> };
+            expect(inProgress.abort).toHaveBeenCalled();
+            microphone.update((m) => ({ ...m, speaking: false }));
+            await speakOnce(microphone);
+            expect(audioEvents(emitBackEvent)).toHaveLength(0);
+
+            stateSubject.next({
+                liveCaptionState: stateMessage({ stateRevision: 5, joined: true, reasonCode: "resumed" }),
+            });
+            await speakOnce(microphone);
+            expect(audioEvents(emitBackEvent)).toHaveLength(1);
+            // No second join was needed.
+            const joins = emitBackEvent.mock.calls.filter(([message]) => message.event.$case === "liveCaptionJoin");
+            expect(joins).toHaveLength(1);
+        });
+
+        it("throws away audio after the captions stop or the user leaves", async () => {
+            const { stateSubject, microphone, controls, createRecorder, emitBackEvent, binding } =
+                setupWithMicrophone();
+            stateSubject.next({ liveCaptionState: stateMessage() });
+            controls.get("room-a")?.setJoined("session-1", true);
+            stateSubject.next({ liveCaptionState: stateMessage({ stateRevision: 2, joined: true }) });
+
+            microphone.update((m) => ({ ...m, speaking: true }));
+            stateSubject.next({
+                liveCaptionState: stateMessage({
+                    stateRevision: 3,
+                    state: LiveCaptionState.LIVE_CAPTION_STATE_STOPPED,
+                    reasonCode: "stopped",
+                }),
+            });
+            const stopped = createRecorder.mock.results.at(-1)?.value as { abort: ReturnType<typeof vi.fn> };
+            expect(stopped.abort).toHaveBeenCalled();
+            await speakOnce(microphone);
+
+            binding.destroy();
+            await speakOnce(microphone);
+            expect(audioEvents(emitBackEvent)).toHaveLength(0);
+        });
+
+        it("stops sending on unsupported_client, drops the utterance in progress, and never resumes by itself", async () => {
+            const { stateSubject, segmentSubject, microphone, controls, createRecorder, emitBackEvent, store } =
+                setupWithMicrophone();
+            const idle = (reasonCode: string, stateRevision: number) =>
+                stateSubject.next({
+                    liveCaptionState: stateMessage({
+                        captionSessionId: "",
+                        state: LiveCaptionState.LIVE_CAPTION_STATE_IDLE,
+                        reasonCode,
+                        stateRevision,
+                    }),
+                });
+            idle("available", 1);
+            stateSubject.next({ liveCaptionState: stateMessage({ stateRevision: 2 }) });
+            controls.get("room-a")?.setJoined("session-1", true);
+            stateSubject.next({ liveCaptionState: stateMessage({ stateRevision: 3, joined: true }) });
+            await speakOnce(microphone);
+            expect(audioEvents(emitBackEvent)).toHaveLength(1);
+
+            // An older tab joins while this user is speaking.
+            microphone.update((m) => ({ ...m, speaking: true }));
+            stateSubject.next({
+                liveCaptionState: stateMessage({
+                    stateRevision: 4,
+                    joined: true,
+                    state: LiveCaptionState.LIVE_CAPTION_STATE_STOPPED,
+                    reasonCode: "unsupported_client",
+                }),
+            });
+            const inProgress = createRecorder.mock.results.at(-1)?.value as { abort: ReturnType<typeof vi.fn> };
+            expect(inProgress.abort).toHaveBeenCalled();
+            idle("unsupported_client", 5);
+            // A result of the old session that arrives late is not shown.
+            segmentSubject.next({ liveCaptionSegment: segmentMessage({ segmentId: "late" }) });
+            microphone.update((m) => ({ ...m, speaking: false }));
+            await speakOnce(microphone);
+
+            // Everyone supports captions again: nothing restarts, nothing is sent, no join is sent.
+            idle("available", 6);
+            await speakOnce(microphone);
+            controls.get("room-a")?.setJoined("session-1", true);
+
+            expect(audioEvents(emitBackEvent)).toHaveLength(1);
+            const joins = emitBackEvent.mock.calls.filter(([message]) => message.event.$case === "liveCaptionJoin");
+            expect(joins).toHaveLength(1);
+            expect(emitBackEvent.mock.calls.some(([message]) => message.event.$case === "liveCaptionStart")).toBe(
+                false,
+            );
+            expect(get(store).spaces["room-a"].session?.segments).toHaveLength(0);
+            expect(get(store).spaces["room-a"].availability).toBe("available");
+        });
+
+        it("sends nothing while the conversation microphone is muted", async () => {
+            const { stateSubject, microphone, controls, emitBackEvent } = setupWithMicrophone();
+            stateSubject.next({ liveCaptionState: stateMessage() });
+            controls.get("room-a")?.setJoined("session-1", true);
+            stateSubject.next({ liveCaptionState: stateMessage({ stateRevision: 2, joined: true }) });
+            microphone.update((m) => ({ ...m, microphoneOn: false }));
+            await speakOnce(microphone);
+
+            expect(audioEvents(emitBackEvent)).toHaveLength(0);
+        });
     });
 });
