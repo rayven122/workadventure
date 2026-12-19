@@ -80,6 +80,11 @@ export interface CommunicationManagerDependencies {
         /** Privacy-safe aggregate diagnostic; receives opaque in-memory ids only. */
         observeMembershipState?(spaceUserIds: readonly string[]): void;
         observeMembers?(members: readonly { spaceUserId: string; subject: string; email?: string }[]): void;
+        /**
+         * OPS-518: true only for a configured bot whose server-issued subject is exactly known.
+         * Such a participant is not a person: it is left out of identity checks and consent.
+         */
+        isKnownBot?(spaceUserId: string): boolean;
         /** Logs, once per reason, why this space is not being recorded (codes only). */
         reportSkip?(reason: RecordingSkipReason): void;
     };
@@ -202,12 +207,16 @@ export class CommunicationManager implements ICommunicationManager {
         const automatic = this.automaticAudio ?? this.automaticAudioFactory?.(this._recordingManager);
         if (automatic) this.automaticAudio = automatic;
         if (!automatic) return;
-        const members = [...this.userRegistry.getUsers().values()].map((user) => ({
+        const users = [...this.userRegistry.getUsers().values()];
+        // OPS-518: a known bot is not a person; only people are verified and recorded.
+        const people = users.filter((user) => !automatic.isKnownBot?.(user.spaceUserId));
+        if (people.length !== users.length) automatic.reportSkip?.("bot_participant_excluded");
+        const members = people.map((user) => ({
             spaceUserId: user.spaceUserId,
             subject: automatic.authenticatedSubject(user.spaceUserId) ?? "",
             email: automatic.authenticatedEmail?.(user.spaceUserId),
         }));
-        automatic.observeMembershipState?.(members.map((member) => member.spaceUserId));
+        automatic.observeMembershipState?.(users.map((user) => user.spaceUserId));
         if (automatic.observeMembers) {
             try {
                 automatic.observeMembers(members);

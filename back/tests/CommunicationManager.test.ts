@@ -291,6 +291,59 @@ describe("CommunicationManager", () => {
             manager.handleAutomaticIdentityChanged();
             await vi.waitFor(() => expect(reportSkip).toHaveBeenCalledWith("previous_failure"));
         });
+        it("leaves a known bot out and records only the people (OPS-518)", async () => {
+            const driver = { start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined) };
+            const reportSkip = vi.fn();
+            const observeMembers = vi.fn();
+            const manager = new CommunicationManager(createSpace(), {
+                userRegistry: new UserRegistry(),
+                lifecycleManager: createLifecycleManager(createState(CommunicationType.WEBRTC)),
+                policy: createPolicy(false),
+                automaticAudio: {
+                    lifecycle: new AutomaticAudioLifecycle(driver),
+                    authenticatedSubject: (id) => new Map([["user_1", "user:a"], ["user_2", "user:b"]]).get(id),
+                    authenticatedEmail: (id) => new Map([["user_1", "a@example.test"], ["user_2", "b@example.test"]]).get(id),
+                    isKnownBot: (id) => id === "mika",
+                    observeMembers,
+                    reportSkip,
+                },
+            });
+            await manager.handleUserAdded(createSpaceUser("mika"));
+            await manager.handleUserAdded(createSpaceUser("user_1"));
+            expect(reportSkip).toHaveBeenCalledWith("bot_participant_excluded");
+            expect(reportSkip).toHaveBeenCalledWith("single_participant");
+            expect(reportSkip).not.toHaveBeenCalledWith("unverified_participant");
+            expect(driver.start).not.toHaveBeenCalled();
+            await manager.handleUserAdded(createSpaceUser("user_2"));
+            await vi.waitFor(() => expect(driver.start).toHaveBeenCalledTimes(1));
+            const started = driver.start.mock.calls[0]?.[0] as { spaceUserId: string }[];
+            expect(started.map((member) => member.spaceUserId)).toEqual(["user_1", "user_2"]);
+            expect(JSON.stringify(observeMembers.mock.calls)).not.toContain("mika");
+            expect(reportSkip).not.toHaveBeenCalledWith("unverified_participant");
+        });
+        it("still treats an unknown subject-less participant as unverified", async () => {
+            const driver = { start: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined) };
+            const reportSkip = vi.fn();
+            const manager = new CommunicationManager(createSpace(), {
+                userRegistry: new UserRegistry(),
+                lifecycleManager: createLifecycleManager(createState(CommunicationType.WEBRTC)),
+                policy: createPolicy(false),
+                automaticAudio: {
+                    lifecycle: new AutomaticAudioLifecycle(driver),
+                    authenticatedSubject: (id) => new Map([["user_1", "user:a"], ["user_2", "user:b"]]).get(id),
+                    authenticatedEmail: (id) => new Map([["user_1", "a@example.test"], ["user_2", "b@example.test"]]).get(id),
+                    isKnownBot: (id) => id === "mika",
+                    reportSkip,
+                },
+            });
+            await manager.handleUserAdded(createSpaceUser("user_1"));
+            await manager.handleUserAdded(createSpaceUser("user_2"));
+            await vi.waitFor(() => expect(driver.start).toHaveBeenCalledTimes(1));
+            await manager.handleUserAdded(createSpaceUser("other_service"));
+            expect(reportSkip).toHaveBeenCalledWith("unverified_participant");
+            expect(reportSkip).not.toHaveBeenCalledWith("bot_participant_excluded");
+            await vi.waitFor(() => expect(driver.stop).toHaveBeenCalledWith({ quarantine: true }));
+        });
         it("observes authenticated join and leave snapshots for quarantined recordings", async () => {
             const observeMembers = vi.fn();
             const manager = new CommunicationManager(createSpace(), {

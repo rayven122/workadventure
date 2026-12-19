@@ -42,6 +42,20 @@ import type { ProbeSubjects } from "./RecordingProbe";
 import { RecordingSkipLog, type RecordingSkipReason, type RecordingTarget } from "./RecordingSkipLog";
 
 /** Setting codes (environment variable names or a short group name) that block automatic recording. */
+/**
+ * OPS-518: subjects the wa-oidc bridge issues to configured bots (`service:<clientId>`).
+ * Only these exact subjects mark a non-person; any other `service:` subject stays unverified.
+ */
+export function knownBotSubjects(clientIds: string | undefined): ReadonlySet<string> {
+    return new Set(
+        (clientIds ?? "")
+            .split(",")
+            .map((id) => id.trim())
+            .filter((id) => id.length > 0)
+            .map((id) => `service:${id}`),
+    );
+}
+
 export function automaticAudioMissingSettings(state: {
     scheduled: boolean;
     turnValid: boolean;
@@ -80,6 +94,9 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     // Server-only identity; never included in participant broadcasts.
     private readonly authenticatedSubjects = new Map<string, string>();
     private readonly authenticatedEmails = new Map<string, string>();
+    // OPS-518: present participants whose server-issued subject is a configured bot's.
+    private readonly knownBotParticipants = new Set<string>();
+    private readonly knownBotSubjects = knownBotSubjects(process.env.RAYVEN_RECORDING_KNOWN_BOT_SERVICE_CLIENT_IDS);
     // Boolean provenance only, for anonymous aggregate diagnostics. Never log claim values.
     private readonly recordingIdentitySignals = new Map<
         string,
@@ -218,6 +235,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                           return {
                               authenticatedSubject,
                               reportSkip: (reason: RecordingSkipReason) => skipLog.report(reason),
+                              isKnownBot: (spaceUserId: string) => this.isKnownBotParticipant(spaceUserId),
                               observeMembershipState: (spaceUserIds: readonly string[]) => {
                                   const state = spaceUserIds.reduce(
                                       (counts, spaceUserId) => {
@@ -930,21 +948,26 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                     const email = incoming.authenticatedEmail;
                     const user = incoming.user;
                     if (!user) throw new Error("SpaceQueryMessage has no user");
-                    this.recordingIdentitySignals.set(user.spaceUserId, {
-                        subjectPresent: Boolean(subject),
-                        subjectUserPrefixed: subject?.startsWith("user:") ?? false,
-                        emailPresent: Boolean(email),
-                    });
                     // Only server-verified OIDC sessions can supply an identity.
                     // A missing subject is not a person and cannot be recorded.
                     if (user.isLogged && subject?.startsWith("user:") && subject.length > 5) {
+                        this.knownBotParticipants.delete(user.spaceUserId);
                         this.authenticatedSubjects.set(user.spaceUserId, subject);
                         if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
                             this.authenticatedEmails.set(user.spaceUserId, email.toLowerCase());
                         else this.authenticatedEmails.delete(user.spaceUserId);
                     } else {
                         this.forgetAuthenticatedIdentity(user.spaceUserId);
+                        // OPS-518: an exact, configured bot subject marks a non-person, never a person.
+                        if (user.isLogged && subject !== undefined && this.knownBotSubjects.has(subject))
+                            this.knownBotParticipants.add(user.spaceUserId);
                     }
+                    // Set after the identity above: forgetting it also clears this diagnostic.
+                    this.recordingIdentitySignals.set(user.spaceUserId, {
+                        subjectPresent: Boolean(subject),
+                        subjectUserPrefixed: subject?.startsWith("user:") ?? false,
+                        emailPresent: Boolean(email),
+                    });
                     try {
                         this.addUser(watcher, user);
                     } catch (error) {
@@ -1071,6 +1094,12 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         this.authenticatedSubjects.delete(id);
         this.authenticatedEmails.delete(id);
         this.recordingIdentitySignals.delete(id);
+        this.knownBotParticipants.delete(id);
+    }
+
+    /** OPS-518: a present participant whose server-issued subject is a configured bot's. */
+    public isKnownBotParticipant(spaceUserId: string): boolean {
+        return this.getUser(spaceUserId) !== undefined && this.knownBotParticipants.has(spaceUserId);
     }
 
     /** Identity is available only while the authenticated user remains present. */

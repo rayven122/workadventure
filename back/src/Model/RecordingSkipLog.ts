@@ -12,6 +12,8 @@ export type RecordingSkipReason =
     | "config_missing"
     /** A participant is not logged in, has left, or is not proven to be in the bubble / area. */
     | "unverified_participant"
+    /** A configured bot (not a person) was left out of the participants; codes only. */
+    | "bot_participant_excluded"
     /** Only one participant: nothing to record. */
     | "single_participant"
     /** Starting the recording failed (Egress, journal, credentials...). */
