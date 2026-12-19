@@ -25,6 +25,8 @@ export interface FrontConfigurationInterface {
     ENABLE_OPENID: boolean;
     OPID_PROFILE_SCREEN_PROVIDER: string | undefined;
     ENABLE_CHAT_UPLOAD: boolean;
+    /** RAYVEN (OPS-478): show the live caption panel. */
+    RAYVEN_LIVE_CAPTION_UI_ENABLED: boolean;
     FALLBACK_LOCALE: string | undefined;
     OPID_WOKA_NAME_POLICY: OpidWokaNamePolicy | undefined;
     ENABLE_REPORT_ISSUES_MENU: boolean | undefined;

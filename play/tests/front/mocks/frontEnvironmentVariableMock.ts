@@ -24,6 +24,7 @@ export const DISABLE_ANONYMOUS = false;
 export const ENABLE_OPENID = false;
 export const OPID_PROFILE_SCREEN_PROVIDER: string | undefined = undefined;
 export const ENABLE_CHAT_UPLOAD = true;
+export const RAYVEN_LIVE_CAPTION_UI_ENABLED = false;
 export const FALLBACK_LOCALE = "en-US";
 export const OPID_WOKA_NAME_POLICY = "user_input";
 export const ENABLE_REPORT_ISSUES_MENU = false;
