@@ -1,5 +1,6 @@
 import { EgressClient, RoomServiceClient } from "livekit-server-sdk";
 import { AutomaticAudioRecovery } from "./Model/AutomaticAudioRecovery";
+import { ledgerFetch } from "./Model/LedgerSenderToken";
 
 /** Explicit one-shot recovery worker. It is never started by the web server. */
 async function main(): Promise<number> {
@@ -37,7 +38,7 @@ async function main(): Promise<number> {
         recoveryKey,
         new EgressClient(host, livekitKey, livekitSecret),
         new RoomServiceClient(host, livekitKey, livekitSecret),
-        fetch,
+        ledgerFetch,
         undefined,
         undefined,
         { clientId, clientSecret },
