@@ -1,4 +1,3 @@
-import { recordingProbe } from "../Model/RecordingProbe";
 import crypto from "crypto";
 import type {
     ZoneMessage,
@@ -87,6 +86,7 @@ import {
     WorkAdventureScheduleClient,
 } from "../Model/WorkAdventureSchedule";
 import type { RecordingSchedule } from "../Model/AutomaticAudioJournal";
+import { recordingProbe } from "../Model/RecordingProbe";
 import type { SpacesWatcher } from "../Model/SpacesWatcher";
 import { eventProcessor } from "../Model/EventProcessorInit";
 import { gaugeManager } from "./GaugeManager";

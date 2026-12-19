@@ -1,7 +1,7 @@
-import type { ProbeSubjects } from "./RecordingProbe";
 import { createHash, randomUUID } from "node:crypto";
 import { SignJWT } from "jose";
 import type { AudioParticipant, UploadCredentials, UploadMedia } from "./AutomaticAudioLifecycle";
+import type { ProbeSubjects } from "./RecordingProbe";
 import { audioTargetKey, mediaTargetKey } from "./AutomaticAudioArtifact";
 
 type JournalKind = "intent" | "members" | "room" | "started" | "heartbeat" | "dirty" | "closed";

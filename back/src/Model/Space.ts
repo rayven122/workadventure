@@ -334,7 +334,9 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                                           getTransferredVideo: () => driver.getTransferredVideo(),
                                           getTransferredScreen: () => driver.getTransferredScreen(),
                                           getMissingSubjects: () => driver.getMissingSubjects(),
-                                          resolveSchedule: async () => probe() === undefined ? resolveRecordingSchedule?.() : undefined,
+                                          // OPS-434: a probe recording is never bound to a meeting reservation.
+                                          resolveSchedule: async () =>
+                                              probe() === undefined ? resolveRecordingSchedule?.() : undefined,
                                           allowStage: process.env.RAYVEN_AUTO_AUDIO_RECEIPT_ENABLED === "true",
                                       },
                                   )),

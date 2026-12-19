@@ -1,4 +1,3 @@
-import { recordingProbeAccess } from "../services/RecordingProbeAccess";
 import { z } from "zod";
 import type { AnswerMessage, CompanionDetail, ErrorApiData, WokaDetail } from "@workadventure/messages";
 import { apiVersionHash, noUndefined } from "@workadventure/messages";
@@ -29,6 +28,7 @@ import { ClientNotPartOfSpaceError, UserAlreadyAddedInSpaceError } from "../mode
 import { videoQualityAnalyticsQueue } from "../services/VideoQualityAnalyticsQueue";
 import { PusherRoomSocketController } from "../services/PusherRoomSocketController";
 import { AdminWebSocketBackpressureWriter } from "../services/AdminWebSocketBackpressureWriter";
+import { recordingProbeAccess } from "../services/RecordingProbeAccess";
 import type { PusherWebSocket } from "../services/PusherWebSocket";
 
 type PendingAnswerMessage = Omit<AnswerMessage, "answer"> & { answer?: AnswerMessage["answer"] };
@@ -331,7 +331,11 @@ export class IoSocketController {
                     const userIdentifier = tokenData ? tokenData.identifier : "";
                     const isLogged = !!tokenData?.accessToken;
                     const probe = recordingProbeAccess(
-                        roomId, isLogged, tokenData?.authenticatedSubject, tokenData?.authenticatedEmail, process.env,
+                        roomId,
+                        isLogged,
+                        tokenData?.authenticatedSubject,
+                        tokenData?.authenticatedEmail,
+                        process.env,
                     );
 
                     let memberTags: string[] = [];
