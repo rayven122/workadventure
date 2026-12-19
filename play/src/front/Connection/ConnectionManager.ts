@@ -34,6 +34,7 @@ import type { OnConnectInterface } from "./ConnexionModels";
 import { RoomConnection } from "./RoomConnection";
 import { HtmlUtils } from "./../WebRtc/HtmlUtils";
 import { hasCapability } from "./Capabilities";
+import { rememberLoginReturnHash, restoreLoginReturnHash } from "./LoginReturnHash";
 
 const connectionRetryBaseDelayMs = 1_000;
 const connectionRetryMaxDelayMs = 10_000;
@@ -104,6 +105,8 @@ class ConnectionManager {
             return null;
         }
         analyticsClient.loggedWithSso();
+        // OPS-496: playUri carries no hash; keep the start position for the way back from the login.
+        rememberLoginReturnHash(this._currentRoom.key, new URL(this._currentRoom.href).hash);
         const redirectUrl = new URL("login-screen", ABSOLUTE_PUSHER_URL);
         redirectUrl.searchParams.append("playUri", this._currentRoom.key);
         if (manuallyTriggered) {
@@ -268,6 +271,11 @@ class ConnectionManager {
                     }
                 }
             } else {
+                // OPS-496: back from the login without the start hash: restore it, same map only.
+                const restored = restoreLoginReturnHash(new URL(window.location.href), token != undefined);
+                if (restored) {
+                    history.replaceState(history.state, "", restored.pathname + restored.search + restored.hash);
+                }
                 const query = urlParams.toString();
                 roomPath =
                     window.location.protocol +
