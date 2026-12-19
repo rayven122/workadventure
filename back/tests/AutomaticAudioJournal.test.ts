@@ -243,8 +243,8 @@ describe("automatic audio journal", () => {
             if (String(url).endsWith("/release")) return Response.json({ status: "released" });
             return Response.json({ recordingId: payload.recordingId, sequence: payload.sequence, status: payload.kind === "closed" ? "closed" : "recording" });
         });
-        const run = async (schedule?: { scheduleId: string; scheduleKey: string }) => {
-            const journal = new AutomaticAudioJournal("https://mtg.example/", key, "room", request, () => now);
+        const run = async (schedule?: { scheduleId: string; scheduleKey: string }, probe?: readonly [string, string]) => {
+            const journal = new AutomaticAudioJournal("https://mtg.example/", key, "room", request, () => now, undefined, probe);
             if (schedule) journal.bindSchedule(schedule);
             await journal.intent(members);
             const room = "rayven-recording-12345678-1234-4123-8123-123456789abc";
@@ -252,6 +252,7 @@ describe("automatic audio journal", () => {
             const output = { sha256: "a".repeat(64), key: audioTargetKey(journal.recordingId), bytes: 5 };
             const video = { sha256: "b".repeat(64), key: mediaTargetKey(journal.recordingId, "video"), bytes: 50 };
             const proof = { startedAt: now - 10, endedAt: now - 1, participants: [{ subject: "user:one", joinedAt: now - 10, leftAt: now - 1, authenticated: true as const }] };
+            if (probe) proof.participants.push({ ...proof.participants[0]!, subject: "user:two" });
             await journal.closed("EG_123", output);
             await journal.sendQuarantinedReceipt(proof, output, video);
             return { journal, output, video, proof };
@@ -269,6 +270,13 @@ describe("automatic audio journal", () => {
         expect(staged?.payload.media).not.toHaveProperty("screen");
 
         const schedule = { scheduleId: "12345678-1234-4123-8123-123456789abc", scheduleKey: "c".repeat(64) };
+        const pair = ["user:one", "user:two"] as const;
+        await expect(run(schedule, pair)).rejects.toThrow("audio_journal_schedule_invalid");
+        await expect(run(undefined, ["user:one", "user:other"])).rejects.toThrow("audio_probe_members_invalid");
+        const probe = await run(undefined, pair);
+        await probe.journal.stageQuarantinedReceipt(probe.proof, probe.output, probe.video);
+        expect(requests.at(-1)?.payload).toMatchObject({ version: 4, probe: { deleteAfter: now - 1 + 3600 } });
+        await expect(probe.journal.releaseQuarantinedReceipt(probe.proof, probe.output)).rejects.toThrow("audio_release_unscheduled");
         const scheduled = await run(schedule);
         const screen = { sha256: "d".repeat(64), key: mediaTargetKey(scheduled.journal.recordingId, "screen"), bytes: 30 };
         await scheduled.journal.releaseQuarantinedReceipt(scheduled.proof, scheduled.output, scheduled.video, screen);

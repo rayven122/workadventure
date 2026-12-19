@@ -1,3 +1,4 @@
+import type { ProbeSubjects } from "./RecordingProbe";
 import { createHash, randomUUID } from "node:crypto";
 import { SignJWT } from "jose";
 import type { AudioParticipant, UploadCredentials, UploadMedia } from "./AutomaticAudioLifecycle";
@@ -82,6 +83,7 @@ export class AutomaticAudioJournal {
         private readonly request: typeof fetch = fetch,
         private readonly now: () => number = () => Math.floor(Date.now() / 1000),
         private readonly access?: { clientId: string; clientSecret: string },
+        private readonly probe?: ProbeSubjects | false,
     ) {
         const origin = new URL(serviceOrigin);
         if (
@@ -122,6 +124,7 @@ export class AutomaticAudioJournal {
         if (
             this.state !== "new" ||
             this.sequence !== 0 ||
+            this.probe !== undefined ||
             this.schedule ||
             !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(schedule.scheduleId) ||
             !/^[a-f0-9]{64}$/.test(schedule.scheduleKey)
@@ -138,6 +141,12 @@ export class AutomaticAudioJournal {
         return this.enqueue(async () => {
             if (this.state !== "new") throw new Error("audio_journal_state_invalid");
             const subjects = participants.map((participant) => participant.subject);
+            if (
+                this.probe === false ||
+                (!this.probe && subjects.some((id) => id.startsWith("user:probe:"))) ||
+                (this.probe && (subjects.length !== 2 || !this.probe.every((id) => subjects.includes(id))))
+            )
+                throw new Error("audio_probe_members_invalid");
             const emails = participants.map((participant) => participant.email?.toLowerCase() ?? "");
             // These classifications deliberately reveal only which invariant failed.
             // Subjects, e-mails, participant counts and membership details stay out
@@ -413,6 +422,8 @@ export class AutomaticAudioJournal {
             throw new Error("audio_receipt_invalid");
         // OPS-290: everyone missing must be a participant of this receipt.
         const subjects = new Set(proof.participants.map((participant) => participant.subject));
+        if (this.probe && (subjects.size !== 2 || !this.probe.every((id) => subjects.has(id))))
+            throw new Error("audio_probe_members_invalid");
         if (this.missing?.some((subject) => !subjects.has(subject))) throw new Error("audio_receipt_invalid");
         const coverage = this.missing
             ? {
@@ -422,7 +433,7 @@ export class AutomaticAudioJournal {
               }
             : undefined;
         return new SignJWT({
-            version: 3,
+            ...(this.probe ? { version: 4, probe: { deleteAfter: proof.endedAt + 3600 } } : { version: 3 }),
             recordingId: this.recordingId,
             spaceId: this.spaceId,
             egressId: this.egressId,

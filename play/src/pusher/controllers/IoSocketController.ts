@@ -1,3 +1,4 @@
+import { recordingProbeAccess } from "../services/RecordingProbeAccess";
 import { z } from "zod";
 import type { AnswerMessage, CompanionDetail, ErrorApiData, WokaDetail } from "@workadventure/messages";
 import { apiVersionHash, noUndefined } from "@workadventure/messages";
@@ -329,6 +330,9 @@ export class IoSocketController {
 
                     const userIdentifier = tokenData ? tokenData.identifier : "";
                     const isLogged = !!tokenData?.accessToken;
+                    const probe = recordingProbeAccess(
+                        roomId, isLogged, tokenData?.authenticatedSubject, tokenData?.authenticatedEmail, process.env,
+                    );
 
                     let memberTags: string[] = [];
                     let memberVisitCardUrl: string | null = null;
@@ -437,8 +441,8 @@ export class IoSocketController {
                         userId: undefined,
                         userUuid: userData.userUuid,
                         isLogged,
-                        authenticatedSubject: tokenData?.authenticatedSubject,
-                        authenticatedEmail: tokenData?.authenticatedEmail,
+                        authenticatedSubject: probe?.subject ?? tokenData?.authenticatedSubject,
+                        authenticatedEmail: probe?.email ?? tokenData?.authenticatedEmail,
                         ipAddress,
                         characterTextures,
                         companionTexture,
