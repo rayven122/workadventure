@@ -87,6 +87,7 @@ import {
 } from "../Model/WorkAdventureSchedule";
 import type { RecordingSchedule } from "../Model/AutomaticAudioJournal";
 import { recordingProbe } from "../Model/RecordingProbe";
+import { ledgerFetch } from "../Model/LedgerSenderToken";
 import type { SpacesWatcher } from "../Model/SpacesWatcher";
 import { eventProcessor } from "../Model/EventProcessorInit";
 import { gaugeManager } from "./GaugeManager";
@@ -1552,7 +1553,7 @@ export class SocketManager {
         const wam = room?.getWam();
         if (!room || !wam) return undefined;
         try {
-            const schedules = await new WorkAdventureScheduleClient(origin, key, fetch, {
+            const schedules = await new WorkAdventureScheduleClient(origin, key, ledgerFetch, {
                 clientId,
                 clientSecret,
             }).list(room.mapUrl);

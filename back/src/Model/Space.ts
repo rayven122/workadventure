@@ -39,6 +39,7 @@ import { RecordingMembershipHistory } from "./RecordingMembershipHistory";
 import { JournaledAudioDriver } from "./JournaledAudioDriver";
 import { automaticMediaTemplate, automaticVideoEnabled, LiveKitService } from "./Services/LivekitService";
 import type { ProbeSubjects } from "./RecordingProbe";
+import { ledgerFetch } from "./LedgerSenderToken";
 import { RecordingSkipLog, type RecordingSkipReason, type RecordingTarget } from "./RecordingSkipLog";
 
 /** Setting codes (environment variable names or a short group name) that block automatic recording. */
@@ -265,7 +266,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                                               journalUrl ?? "",
                                               journalKey ?? "",
                                               this.name,
-                                              fetch,
+                                              ledgerFetch,
                                               undefined,
                                               {
                                                   clientId: journalClientId ?? "",
