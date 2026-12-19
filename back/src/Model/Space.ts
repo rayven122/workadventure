@@ -110,6 +110,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         resolveRecordingSchedule?: () => Promise<RecordingSchedule | undefined>,
         mapUnavailable = false,
         probe: () => ProbeSubjects | false | undefined = () => undefined,
+        /** OPS-485: false for a user the back must keep out of this space (restricted-area boundary). */
+        private readonly admitUser: (spaceUser: SpaceUser) => boolean = () => true,
     ) {
         this.name = name;
         this.users = new Map<SpacesWatcher, Map<SpaceUser["spaceUserId"], SpaceUser>>();
@@ -350,6 +352,10 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public addUser(sourceWatcher: SpacesWatcher, spaceUser: SpaceUser): void {
+        if (!this.admitUser(spaceUser)) {
+            console.info("area_boundary_space_denied");
+            throw new Error("Space admission denied by the area boundary");
+        }
         this.audioMembershipRevision++;
         this.assertAdmissionAllowed();
         try {
@@ -697,6 +703,10 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public addUserToNotify(sourceWatcher: SpacesWatcher, spaceUser: SpaceUser) {
+        if (!this.admitUser(spaceUser)) {
+            console.info("area_boundary_space_denied");
+            return;
+        }
         const usersList = this.usersListToNotify(sourceWatcher);
         usersList.set(spaceUser.spaceUserId, spaceUser);
 
@@ -888,7 +898,9 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         for (const userId of this.users.get(watcher)?.keys() ?? []) this.forgetAuthenticatedIdentity(userId);
         for (const user of users) this.forgetAuthenticatedIdentity(user.spaceUserId);
         this.communicationManager.handleAutomaticIdentityChanged?.();
-        this.users.set(watcher, new Map<string, SpaceUser>(users.map((user) => [user.spaceUserId, user])));
+        // OPS-485: a resync must not readmit a user the boundary keeps out.
+        const admitted = users.filter((user) => this.admitUser(user));
+        this.users.set(watcher, new Map<string, SpaceUser>(admitted.map((user) => [user.spaceUserId, user])));
     }
 
     private assertAdmissionAllowed(): void {
