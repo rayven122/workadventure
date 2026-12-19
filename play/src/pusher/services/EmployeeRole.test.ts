@@ -2,15 +2,30 @@ import { SpaceUser } from "@workadventure/messages";
 import { describe, expect, it, vi } from "vitest";
 import { Space } from "../models/Space";
 import type { PusherWebSocket } from "./PusherWebSocket";
-import { EMPLOYEE_ROLE_TAG, employeeEmailsFromEnv, parseEmployeeEmails, withTrustedRoleTags } from "./EmployeeRole";
+import {
+    EMPLOYEE_ROLE_TAG,
+    employeeRoleFromEnv,
+    parseEmployeeEmails,
+    parseEmployeeServiceSubjects,
+    withTrustedRoleTags,
+} from "./EmployeeRole";
 
 vi.mock("../enums/EnvironmentVariable.ts", () => ({
     API_URL: "http://localhost:3000",
     GRPC_MAX_MESSAGE_SIZE: 20 * 1024 * 1024,
 }));
 
-// Synthetic addresses only (OPS-485).
+// Synthetic addresses and service ids only (OPS-485).
 const employees = parseEmployeeEmails(" Staff.One@example.test, staff-two@example.test;\nnot-an-email ");
+const COLLEAGUE = "service:0a1b2c3d4e5f.access";
+const OTHER_SERVICE = "service:9f8e7d6c5b4a.access";
+const PROBE_ENV = {
+    RECORDING_PROBE_CF_ACCESS_CLIENT_ID: "probe0001.access",
+    RECORDING_WITNESS_CF_ACCESS_CLIENT_ID: "witness0001.access",
+};
+const source = (serviceSubjects: string[] = []) => ({ emails: employees, serviceSubjects: new Set(serviceSubjects) });
+const byEmail = (authenticatedEmail?: string) => ({ authenticatedEmail, authenticatedSubject: "user:synthetic" });
+const bySubject = (authenticatedSubject?: string) => ({ authenticatedSubject });
 
 describe("employee role (OPS-485)", () => {
     it("parses the secret list case-insensitively and ignores malformed entries", () => {
@@ -20,25 +35,85 @@ describe("employee role (OPS-485)", () => {
     });
 
     it("grants the reserved tag only to a verified email on the list", () => {
-        expect(withTrustedRoleTags([], "STAFF.ONE@example.test", employees)).toEqual([EMPLOYEE_ROLE_TAG]);
-        expect(withTrustedRoleTags(["admin"], "staff-two@example.test", employees)).toEqual([
+        expect(withTrustedRoleTags([], byEmail("STAFF.ONE@example.test"), source())).toEqual([EMPLOYEE_ROLE_TAG]);
+        expect(withTrustedRoleTags(["admin"], byEmail("staff-two@example.test"), source())).toEqual([
             "admin",
             EMPLOYEE_ROLE_TAG,
         ]);
-        expect(withTrustedRoleTags([], "intern@example.test", employees)).toEqual([]);
+        expect(withTrustedRoleTags([], byEmail("intern@example.test"), source())).toEqual([]);
     });
 
     it("treats an unknown role as not an employee and strips the tag from any other source", () => {
-        expect(withTrustedRoleTags([EMPLOYEE_ROLE_TAG, "admin"], undefined, employees)).toEqual(["admin"]);
-        expect(withTrustedRoleTags([EMPLOYEE_ROLE_TAG], "intern@example.test", employees)).toEqual([]);
-        expect(withTrustedRoleTags([EMPLOYEE_ROLE_TAG], "staff.one@example.test", new Set())).toEqual([]);
+        expect(withTrustedRoleTags([EMPLOYEE_ROLE_TAG, "admin"], {}, source())).toEqual(["admin"]);
+        expect(withTrustedRoleTags([EMPLOYEE_ROLE_TAG], byEmail("intern@example.test"), source())).toEqual([]);
+        expect(
+            withTrustedRoleTags([EMPLOYEE_ROLE_TAG], byEmail("staff.one@example.test"), {
+                emails: new Set(),
+                serviceSubjects: new Set(),
+            }),
+        ).toEqual([]);
     });
 
-    it("reads the list from the environment without logging any address", () => {
+    it("grants the same single tag to a listed service subject, matched exactly", () => {
         const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
-        expect(employeeEmailsFromEnv({ RAYVEN_EMPLOYEE_EMAILS: "staff.one@example.test" }).size).toBe(1);
-        expect(employeeEmailsFromEnv({}).size).toBe(0);
-        expect(info.mock.calls).toEqual([["employee_role_source_empty"]]);
+        expect(withTrustedRoleTags([], bySubject(COLLEAGUE), source([COLLEAGUE]))).toEqual([EMPLOYEE_ROLE_TAG]);
+        // No other tag is added and an injected tag is still not trusted.
+        expect(withTrustedRoleTags(["admin", EMPLOYEE_ROLE_TAG], bySubject(COLLEAGUE), source([COLLEAGUE]))).toEqual([
+            "admin",
+            EMPLOYEE_ROLE_TAG,
+        ]);
+        expect(info.mock.calls).toEqual([["employee_role_service_granted"], ["employee_role_service_granted"]]);
+        info.mockRestore();
+    });
+
+    it("refuses other services, look-alike subjects, people and an empty list", () => {
+        const listed = source([COLLEAGUE]);
+        for (const subject of [
+            OTHER_SERVICE,
+            COLLEAGUE.toUpperCase(),
+            ` ${COLLEAGUE}`,
+            `${COLLEAGUE}x`,
+            "service:0a1b2c3d4e5f",
+            `user:${COLLEAGUE}`,
+            "user:probe:speaker",
+            undefined,
+        ]) {
+            expect(withTrustedRoleTags([], bySubject(subject), listed)).toEqual([]);
+        }
+        // A login with a verified email is a person, never the listed service, even with the same subject.
+        expect(
+            withTrustedRoleTags([], { authenticatedSubject: COLLEAGUE, authenticatedEmail: "x@example.test" }, listed),
+        ).toEqual([]);
+        expect(withTrustedRoleTags([], bySubject(COLLEAGUE), source())).toEqual([]);
+    });
+
+    it("rejects malformed entries and the recording probe's test-only principals from the list", () => {
+        const parsed = parseEmployeeServiceSubjects(
+            `${COLLEAGUE}, service:probe0001.access; service:witness0001.access user:${COLLEAGUE} service:* ${OTHER_SERVICE}`,
+            PROBE_ENV,
+        );
+        expect([...parsed.subjects]).toEqual([COLLEAGUE, OTHER_SERVICE]);
+        expect(parsed.rejected).toBe(4);
+        expect(parseEmployeeServiceSubjects(undefined, PROBE_ENV)).toEqual({ subjects: new Set(), rejected: 0 });
+        expect(parseEmployeeServiceSubjects("", {}).subjects.size).toBe(0);
+    });
+
+    it("reads both lists from the environment without logging any address or subject", () => {
+        const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+        const role = employeeRoleFromEnv({
+            RAYVEN_EMPLOYEE_EMAILS: "staff.one@example.test",
+            RAYVEN_EMPLOYEE_SERVICE_SUBJECTS: `${COLLEAGUE} service:probe0001.access`,
+            ...PROBE_ENV,
+        });
+        expect(role.emails.size).toBe(1);
+        expect([...role.serviceSubjects]).toEqual([COLLEAGUE]);
+        const empty = employeeRoleFromEnv({});
+        expect(empty.emails.size + empty.serviceSubjects.size).toBe(0);
+        expect(info.mock.calls).toEqual([
+            ["employee_role_service_subjects configured=1 rejected=1"],
+            ["employee_role_source_empty"],
+            ["employee_role_service_subjects configured=0 rejected=0"],
+        ]);
         info.mockRestore();
     });
 });

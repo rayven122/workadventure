@@ -18,8 +18,13 @@
 - **正本（12/21 時点）**: pusher の秘密 `RAYVEN_EMPLOYEE_EMAILS`（Infisical。社員の検証済みメールを `,`・`;`・空白で区切った一覧。大文字と小文字は区別しない）。
 - pusher は接続のとき、`authenticatedEmail` がこの一覧にある人にだけ予約タグ **`rayven-employee`** を付ける（`play/src/pusher/services/EmployeeRole.ts`）。トークンや管理 API など他の経路から来た同名のタグは捨てる。
 - クライアントが space 上の自分のタグを書き換える更新（`updateMask` の `tags`）は pusher が捨てる。
-- **不明時は社員でない扱い（閉じる側）**: メールが無い（古いトークン・匿名・ボット）、一覧に無い、一覧の設定が無い、のどれでも `rayven-employee` は付かない。社員区画の外はこれまでどおり使える。社員が入れないときは、一覧への追加か再ログインで直る。
+- **不明時は社員でない扱い（閉じる側）**: メールが無い（古いトークン・匿名・下の許可リストに無いボット）、一覧に無い、一覧の設定が無い、のどれでも `rayven-employee` は付かない。社員区画の外はこれまでどおり使える。社員が入れないときは、一覧への追加か再ログインで直る。
 - 一覧が空のとき pusher は `employee_role_source_empty` をログに出す（アドレスは出さない）。
+- **常駐の AI 同僚（service subject の許可リスト）**: AI 同僚は Cloudflare Access の Service Token で入り、OIDC ブリッジから `sub=service:<client id>` を受け、検証済みメールを持たない。家と休憩の位置が社員の棟の中にあるので、pusher の設定 `RAYVEN_EMPLOYEE_SERVICE_SUBJECTS`（`service:<client id>` を区切って並べる）に**完全一致**する subject にだけ、同じ `rayven-employee` を 1 つ付ける。付けるのはこのタグだけで、録音・字幕・地図の編集・`admin` などの権限は増えない（このタグは社員の棟の `readTags` にしか使わない）。
+  - 拒むもの: 形が `service:<英数字とハイフン>.access` でない項目、大文字小文字や空白の違い、録音の試験専用の 2 体（`RECORDING_PROBE_CF_ACCESS_CLIENT_ID`・`RECORDING_WITNESS_CF_ACCESS_CLIENT_ID` と同じ subject）、検証済みメールを持つログイン（人は `user:` の subject になる）、一覧に無い service、空の設定。
+  - subject は pusher が署名したトークンの中の値で、ブリッジが発行したもの。クライアントは書き換えられない。
+  - 本番の値: AI 同僚の subject は `service:` に、秘密 `workadventure-secret` の `CF_ACCESS_CLIENT_ID` を付けたもの（ブリッジの `BOT_SERVICE_CLIENT_ID` と同じ鍵）。新しい鍵は要らない。rayven-infra の play の `env` で、`CF_ACCESS_CLIENT_ID` を `secretKeyRef` で先に定義し、`RAYVEN_EMPLOYEE_SERVICE_SUBJECTS` を `service:$(CF_ACCESS_CLIENT_ID)` にすれば、値を書き写さずに済む。
+  - ログ: 設定を読んだときに `employee_role_service_subjects configured=<件数> rejected=<件数>`、許可された service がつながるたびに `employee_role_service_granted`。どちらも subject を出さない。
 - **将来の正本の案**: Google Workspace のグループを OIDC ブリッジが `tags` クレームで出す。rayven-k3s-infra の変更なので、このリポジトリでは実装しない。そうする場合も `rayven-employee` は pusher だけが付ける決まりを保つ（ブリッジのクレームを正本にするときに `EmployeeRole.ts` を変える）。
 
 ## サーバー側の防御（back）
@@ -47,7 +52,7 @@
 
 1. この PR を含むイメージを出す（`RAYVEN_AREA_BOUNDARY_ENFORCED` は無効のまま、制限付きのエリアも無いので動きは変わらない）。
 2. pusher の秘密 `RAYVEN_EMPLOYEE_EMAILS` を Infisical に登録する（**秘密の登録なので英寿の承認が要る**。社員の一覧そのものはこのリポジトリ・PR・ログに載せない）。
-3. 社員が再ログインして `rayven-employee` が付くことを確かめる。
+3. 社員が再ログインして `rayven-employee` が付くことを確かめる。AI 同僚を入れるなら play に `RAYVEN_EMPLOYEE_SERVICE_SUBJECTS` を入れ、`configured=1 rejected=0` と、同僚の再接続の後の `employee_role_service_granted` を確かめる（同僚のトークンが 12/9 より前のものなら subject が無いので、入り直させる）。
 4. back に `RAYVEN_AREA_BOUNDARY_ENFORCED=true` を入れる。
 5. 地図に、社員の棟の全体を覆うエリア（x0 y0 幅 1664 高さ 896）を足し、`readTags=["rayven-employee"]` を付ける（地図の担当、別のチケット・PR）。2 より先に 5 を出すと社員も社員区画に入れなくなる。
 
@@ -61,4 +66,4 @@
 ## 試験（合成データ）
 
 - `back/tests/AreaBoundary.test.ts`: 区画の読み取り、境界線、移動の拒否、入室・再接続の待機位置、壁越しの輪の拒否、区画へ入った社員の輪からの離脱、会議室と輪の space の参加の拒否、再同期での除外、無効時と制限の無い地図で動きが変わらないこと。
-- `play/src/pusher/services/EmployeeRole.test.ts`: 一覧の読み取り、一覧にある検証済みメールだけに付くこと、他の経路のタグを捨てること、不明時は付かないこと、ログにアドレスを出さないこと、クライアントがタグを書き換えられないこと。
+- `play/src/pusher/services/EmployeeRole.test.ts`: 一覧の読み取り、一覧にある検証済みメールだけに付くこと、他の経路のタグを捨てること、不明時は付かないこと、許可リストの service subject に完全一致のときだけ付き、他の service・似た形・試験専用の 2 体・人・空の設定には付かないこと、ログにアドレスと subject を出さないこと、クライアントがタグを書き換えられないこと。

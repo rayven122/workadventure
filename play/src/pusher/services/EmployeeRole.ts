@@ -5,41 +5,108 @@
  * verified email of the login (`authenticatedEmail`: set only for a verified `user:` subject) and the
  * secret `RAYVEN_EMPLOYEE_EMAILS`. The reserved tag is stripped from every other source (token, admin API),
  * so neither a client nor a stale token can claim it. Unknown means "not an employee".
+ *
+ * The resident AI colleague logs in with a Cloudflare Access service token: the bridge gives it the subject
+ * `service:<client id>` and no verified email. `RAYVEN_EMPLOYEE_SERVICE_SUBJECTS` lists the service subjects
+ * that may stand in the employee building, matched exactly. It grants the same single tag and nothing else.
  */
 export const EMPLOYEE_ROLE_TAG = "rayven-employee";
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** The bridge's service subject: `service:` + a Cloudflare Access client id (which ends with `.access`). */
+const SERVICE_SUBJECT = /^service:[A-Za-z0-9-]{1,128}\.access$/;
+/** The recording probe's two test-only principals never get the role (OPS-434). */
+const TEST_ONLY_CLIENT_KEYS = ["RECORDING_PROBE_CF_ACCESS_CLIENT_ID", "RECORDING_WITNESS_CF_ACCESS_CLIENT_ID"];
+
+export type EmployeeRoleSource = {
+    emails: ReadonlySet<string>;
+    serviceSubjects: ReadonlySet<string>;
+};
+
+export type LoginIdentity = {
+    authenticatedEmail?: string;
+    authenticatedSubject?: string;
+};
+
+function entries(raw: string | undefined): string[] {
+    return (raw ?? "")
+        .split(/[\s,;]+/)
+        .map((entry) => entry.trim())
+        .filter((entry) => entry !== "");
+}
 
 /** Comma, semicolon or whitespace separated; compared lowercased. Malformed entries are ignored. */
 export function parseEmployeeEmails(raw: string | undefined): ReadonlySet<string> {
-    const emails = new Set<string>();
-    for (const entry of (raw ?? "").split(/[\s,;]+/)) {
-        const email = entry.trim().toLowerCase();
-        if (EMAIL.test(email)) emails.add(email);
+    return new Set(
+        entries(raw)
+            .map((entry) => entry.toLowerCase())
+            .filter((email) => EMAIL.test(email)),
+    );
+}
+
+/**
+ * Exact service subjects, case-sensitive. Anything that is not a service subject, and the recording probe's
+ * test-only principals, are rejected and only counted.
+ */
+export function parseEmployeeServiceSubjects(
+    raw: string | undefined,
+    env: NodeJS.ProcessEnv = {},
+): { subjects: ReadonlySet<string>; rejected: number } {
+    const testOnly = new Set(
+        TEST_ONLY_CLIENT_KEYS.map((key) => env[key]?.trim()).flatMap((id) => (id ? ["service:" + id] : [])),
+    );
+    const subjects = new Set<string>();
+    let rejected = 0;
+    for (const entry of entries(raw)) {
+        if (SERVICE_SUBJECT.test(entry) && !testOnly.has(entry)) subjects.add(entry);
+        else rejected++;
     }
-    return emails;
+    return { subjects, rejected };
+}
+
+function isListedService(login: LoginIdentity, serviceSubjects: ReadonlySet<string>): boolean {
+    const subject = login.authenticatedSubject;
+    // A person always has a `user:` subject; a verified email means this is not a service token.
+    return (
+        subject !== undefined &&
+        login.authenticatedEmail === undefined &&
+        SERVICE_SUBJECT.test(subject) &&
+        serviceSubjects.has(subject)
+    );
 }
 
 export function withTrustedRoleTags(
     tags: readonly string[],
-    authenticatedEmail: string | undefined,
-    employeeEmails: ReadonlySet<string>,
+    login: LoginIdentity,
+    source: EmployeeRoleSource,
 ): string[] {
     const result = tags.filter((tag) => tag !== EMPLOYEE_ROLE_TAG);
-    if (authenticatedEmail && employeeEmails.has(authenticatedEmail.trim().toLowerCase())) {
+    const email = login.authenticatedEmail?.trim().toLowerCase();
+    if (email && source.emails.has(email)) {
+        result.push(EMPLOYEE_ROLE_TAG);
+    } else if (isListedService(login, source.serviceSubjects)) {
+        // The only trace of a listed service connecting; it never names the subject.
+        console.info("employee_role_service_granted");
         result.push(EMPLOYEE_ROLE_TAG);
     }
     return result;
 }
 
-let cached: { raw: string | undefined; emails: ReadonlySet<string> } | undefined;
+let cached: { key: string; source: EmployeeRoleSource } | undefined;
 
-/** Never logs the list or an address; only whether a source is configured. */
-export function employeeEmailsFromEnv(env: NodeJS.ProcessEnv = process.env): ReadonlySet<string> {
-    const raw = env.RAYVEN_EMPLOYEE_EMAILS;
-    if (cached && cached.raw === raw) return cached.emails;
-    const emails = parseEmployeeEmails(raw);
+/** Never logs the lists, an address or a subject; only whether a source is configured and how many. */
+export function employeeRoleFromEnv(env: NodeJS.ProcessEnv = process.env): EmployeeRoleSource {
+    const key = JSON.stringify([
+        env.RAYVEN_EMPLOYEE_EMAILS,
+        env.RAYVEN_EMPLOYEE_SERVICE_SUBJECTS,
+        ...TEST_ONLY_CLIENT_KEYS.map((name) => env[name]),
+    ]);
+    if (cached && cached.key === key) return cached.source;
+    const emails = parseEmployeeEmails(env.RAYVEN_EMPLOYEE_EMAILS);
+    const services = parseEmployeeServiceSubjects(env.RAYVEN_EMPLOYEE_SERVICE_SUBJECTS, env);
     if (emails.size === 0) console.info("employee_role_source_empty");
-    cached = { raw, emails };
-    return emails;
+    console.info(`employee_role_service_subjects configured=${services.subjects.size} rejected=${services.rejected}`);
+    const source = { emails, serviceSubjects: services.subjects };
+    cached = { key, source };
+    return source;
 }
