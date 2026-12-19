@@ -86,6 +86,7 @@ import {
     WorkAdventureScheduleClient,
 } from "../Model/WorkAdventureSchedule";
 import type { RecordingSchedule } from "../Model/AutomaticAudioJournal";
+import { recordingProbe } from "../Model/RecordingProbe";
 import type { SpacesWatcher } from "../Model/SpacesWatcher";
 import { eventProcessor } from "../Model/EventProcessorInit";
 import { gaugeManager } from "./GaugeManager";
@@ -1458,6 +1459,14 @@ export class SocketManager {
                 if (this.proximityGroups.has(localSpaceName)) return "bubble";
                 return this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName)?.area ? "meeting_room" : undefined;
             };
+            const probe = () => {
+                const current = this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName);
+                return recordingProbe(
+                    current?.room?.roomUrl ?? joinSpaceMessage.roomUrl,
+                    current?.area,
+                    process.env.RAYVEN_RECORDING_PROBE_MAP,
+                );
+            };
             const initialTarget = recordingTarget();
             const isVerifiedMember = (uuid: string): boolean => {
                 if (recordingTarget() === "bubble") {
@@ -1492,6 +1501,7 @@ export class SocketManager {
                 () => this.resolveRecordingSchedule(joinSpaceMessage),
                 initialTarget !== "bubble" &&
                     this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName)?.mapUnavailable === true,
+                probe,
             );
             this.spaces.set(joinSpaceMessage.spaceName, space);
             clientEventsEmitter.newSpaceSubject.next(space);

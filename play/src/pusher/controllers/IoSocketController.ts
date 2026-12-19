@@ -28,6 +28,7 @@ import { ClientNotPartOfSpaceError, UserAlreadyAddedInSpaceError } from "../mode
 import { videoQualityAnalyticsQueue } from "../services/VideoQualityAnalyticsQueue";
 import { PusherRoomSocketController } from "../services/PusherRoomSocketController";
 import { AdminWebSocketBackpressureWriter } from "../services/AdminWebSocketBackpressureWriter";
+import { recordingProbeAccess } from "../services/RecordingProbeAccess";
 import type { PusherWebSocket } from "../services/PusherWebSocket";
 
 type PendingAnswerMessage = Omit<AnswerMessage, "answer"> & { answer?: AnswerMessage["answer"] };
@@ -329,6 +330,13 @@ export class IoSocketController {
 
                     const userIdentifier = tokenData ? tokenData.identifier : "";
                     const isLogged = !!tokenData?.accessToken;
+                    const probe = recordingProbeAccess(
+                        roomId,
+                        isLogged,
+                        tokenData?.authenticatedSubject,
+                        tokenData?.authenticatedEmail,
+                        process.env,
+                    );
 
                     let memberTags: string[] = [];
                     let memberVisitCardUrl: string | null = null;
@@ -437,8 +445,8 @@ export class IoSocketController {
                         userId: undefined,
                         userUuid: userData.userUuid,
                         isLogged,
-                        authenticatedSubject: tokenData?.authenticatedSubject,
-                        authenticatedEmail: tokenData?.authenticatedEmail,
+                        authenticatedSubject: probe?.subject ?? tokenData?.authenticatedSubject,
+                        authenticatedEmail: probe?.email ?? tokenData?.authenticatedEmail,
                         ipAddress,
                         characterTextures,
                         companionTexture,

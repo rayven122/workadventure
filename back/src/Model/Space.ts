@@ -38,6 +38,7 @@ import { AutomaticAudioJournal, type RecordingSchedule } from "./AutomaticAudioJ
 import { RecordingMembershipHistory } from "./RecordingMembershipHistory";
 import { JournaledAudioDriver } from "./JournaledAudioDriver";
 import { automaticMediaTemplate, automaticVideoEnabled, LiveKitService } from "./Services/LivekitService";
+import type { ProbeSubjects } from "./RecordingProbe";
 import { RecordingSkipLog, type RecordingSkipReason, type RecordingTarget } from "./RecordingSkipLog";
 
 /** Setting codes (environment variable names or a short group name) that block automatic recording. */
@@ -108,6 +109,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         isScheduledRecording = false,
         resolveRecordingSchedule?: () => Promise<RecordingSchedule | undefined>,
         mapUnavailable = false,
+        probe: () => ProbeSubjects | false | undefined = () => undefined,
     ) {
         this.name = name;
         this.users = new Map<SpacesWatcher, Map<SpaceUser["spaceUserId"], SpaceUser>>();
@@ -171,7 +173,12 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                           const authenticatedSubject = (spaceUserId: string) => {
                               const user = this.getUser(spaceUserId);
                               if (!user || !this.isVerifiedMember(user.uuid)) return undefined;
-                              return this.getAuthenticatedSubject(spaceUserId);
+                              const subject = this.getAuthenticatedSubject(spaceUserId);
+                              const allowed = probe();
+                              if (allowed === false || (allowed && (!subject || !allowed.includes(subject))))
+                                  return undefined;
+                              if (!allowed && subject?.startsWith("user:probe:")) return undefined;
+                              return subject;
                           };
                           const driver = new DedicatedAudioRoomDriver(
                               this,
@@ -264,6 +271,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                                                   clientId: journalClientId ?? "",
                                                   clientSecret: journalClientSecret ?? "",
                                               },
+                                              probe(),
                                           ),
                                       () => driver.getEgressId(),
                                       () => this.audioMembershipRevision,
@@ -326,7 +334,9 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                                           getTransferredVideo: () => driver.getTransferredVideo(),
                                           getTransferredScreen: () => driver.getTransferredScreen(),
                                           getMissingSubjects: () => driver.getMissingSubjects(),
-                                          resolveSchedule: resolveRecordingSchedule,
+                                          // OPS-434: a probe recording is never bound to a meeting reservation.
+                                          resolveSchedule: async () =>
+                                              probe() === undefined ? resolveRecordingSchedule?.() : undefined,
                                           allowStage: process.env.RAYVEN_AUTO_AUDIO_RECEIPT_ENABLED === "true",
                                       },
                                   )),
