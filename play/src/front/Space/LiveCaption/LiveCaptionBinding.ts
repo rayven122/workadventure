@@ -208,7 +208,10 @@ export class LiveCaptionBinding {
 
     private updateAudio(microphone: LiveCaptionMicrophoneState): void {
         const session = this.store.getSession(this.spaceName);
-        const running = session !== undefined && (session.status === "active" || session.status === "paused");
+        // The user's choice lives for the whole running session (they may join while it is still starting).
+        const running =
+            session !== undefined &&
+            (session.status === "starting" || session.status === "active" || session.status === "paused");
         if (session && this.joinedSessionId !== undefined && this.joinedSessionId !== session.sessionId) {
             // A new session needs a new explicit choice.
             this.joinedSessionId = undefined;
@@ -223,7 +226,7 @@ export class LiveCaptionBinding {
         }
         this.audioSender?.update({
             sessionId: running ? session.sessionId : undefined,
-            // While paused the back drops audio anyway: do not send.
+            // Only while active: before (starting) and while paused the back does not process audio.
             joinedOnBack: session?.status === "active" && session.joined,
             joinedLocally: session !== undefined && this.joinedSessionId === session.sessionId,
             microphoneOn: microphone.microphoneOn,

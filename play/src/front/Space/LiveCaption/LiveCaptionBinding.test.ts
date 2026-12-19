@@ -290,6 +290,73 @@ describe("LiveCaptionBinding", () => {
             expect(audioEvents(emitBackEvent)).toHaveLength(0);
         });
 
+        it("sends nothing while starting or paused, drops the utterance in progress, and resumes without a new join", async () => {
+            const { stateSubject, microphone, controls, createRecorder, emitBackEvent } = setupWithMicrophone();
+            stateSubject.next({
+                liveCaptionState: stateMessage({ state: LiveCaptionState.LIVE_CAPTION_STATE_STARTING }),
+            });
+            controls.get("room-a")?.setJoined("session-1", true);
+            stateSubject.next({
+                liveCaptionState: stateMessage({
+                    stateRevision: 2,
+                    joined: true,
+                    state: LiveCaptionState.LIVE_CAPTION_STATE_STARTING,
+                }),
+            });
+            await speakOnce(microphone);
+            expect(audioEvents(emitBackEvent)).toHaveLength(0);
+
+            stateSubject.next({ liveCaptionState: stateMessage({ stateRevision: 3, joined: true }) });
+            // Speaking when the service becomes busy: the utterance in progress is thrown away.
+            microphone.update((m) => ({ ...m, speaking: true }));
+            stateSubject.next({
+                liveCaptionState: stateMessage({
+                    stateRevision: 4,
+                    joined: true,
+                    state: LiveCaptionState.LIVE_CAPTION_STATE_PAUSED,
+                    reasonCode: "busy",
+                }),
+            });
+            const inProgress = createRecorder.mock.results.at(-1)?.value as { abort: ReturnType<typeof vi.fn> };
+            expect(inProgress.abort).toHaveBeenCalled();
+            microphone.update((m) => ({ ...m, speaking: false }));
+            await speakOnce(microphone);
+            expect(audioEvents(emitBackEvent)).toHaveLength(0);
+
+            stateSubject.next({
+                liveCaptionState: stateMessage({ stateRevision: 5, joined: true, reasonCode: "resumed" }),
+            });
+            await speakOnce(microphone);
+            expect(audioEvents(emitBackEvent)).toHaveLength(1);
+            // No second join was needed.
+            const joins = emitBackEvent.mock.calls.filter(([message]) => message.event.$case === "liveCaptionJoin");
+            expect(joins).toHaveLength(1);
+        });
+
+        it("throws away audio after the captions stop or the user leaves", async () => {
+            const { stateSubject, microphone, controls, createRecorder, emitBackEvent, binding } =
+                setupWithMicrophone();
+            stateSubject.next({ liveCaptionState: stateMessage() });
+            controls.get("room-a")?.setJoined("session-1", true);
+            stateSubject.next({ liveCaptionState: stateMessage({ stateRevision: 2, joined: true }) });
+
+            microphone.update((m) => ({ ...m, speaking: true }));
+            stateSubject.next({
+                liveCaptionState: stateMessage({
+                    stateRevision: 3,
+                    state: LiveCaptionState.LIVE_CAPTION_STATE_STOPPED,
+                    reasonCode: "stopped",
+                }),
+            });
+            const stopped = createRecorder.mock.results.at(-1)?.value as { abort: ReturnType<typeof vi.fn> };
+            expect(stopped.abort).toHaveBeenCalled();
+            await speakOnce(microphone);
+
+            binding.destroy();
+            await speakOnce(microphone);
+            expect(audioEvents(emitBackEvent)).toHaveLength(0);
+        });
+
         it("sends nothing while the conversation microphone is muted", async () => {
             const { stateSubject, microphone, controls, emitBackEvent } = setupWithMicrophone();
             stateSubject.next({ liveCaptionState: stateMessage() });
