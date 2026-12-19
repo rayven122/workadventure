@@ -27,7 +27,7 @@ import type { IStateLifecycleManager } from "./Interfaces/IStateLifecycleManager
 import type { ICommunicationStrategy, IRecordableStrategy } from "./Interfaces/ICommunicationStrategy";
 import type { AutomaticAudioLifecycle } from "./AutomaticAudioLifecycle";
 import type { RecordingSkipReason } from "./RecordingSkipLog";
-import { recordingFailureCode } from "./RecordingFailure";
+import { isDeferredAudioStart, recordingFailureCode } from "./RecordingFailure";
 
 /**
  * Factory interface for creating the initial communication state.
@@ -110,6 +110,12 @@ export class CommunicationManager implements ICommunicationManager {
     private readonly automaticAudioFactory?: CommunicationManagerDependencies["automaticAudioFactory"];
 
     private static readonly DEFAULT_LIVEKIT_TO_WEBRTC_DELAY_MS = 20_000; // 20 seconds
+    /** OPS-490: a deferred start is evaluated again once participants were quiet this long… */
+    static readonly DEFERRED_START_SETTLE_MS = 3_000;
+    /** …but never later than this after the first deferral, so a busy space cannot postpone it forever. */
+    static readonly DEFERRED_START_MAX_WAIT_MS = 15_000;
+    private deferredStart: { timer: ReturnType<typeof setTimeout>; firstAt: number } | undefined;
+    private destroyed = false;
 
     /**
      * Creates a new CommunicationManager.
@@ -211,15 +217,42 @@ export class CommunicationManager implements ICommunicationManager {
         }
         if (members.some((member) => !member.subject)) automatic.reportSkip?.("unverified_participant");
         else if (members.length === 1) automatic.reportSkip?.("single_participant");
+        // OPS-490: while a deferred start waits for participants to settle, a change only
+        // pushes the evaluation back; the timer then rebuilds the snapshot from scratch.
+        if (this.deferredStart) {
+            this.scheduleDeferredStart();
+            return;
+        }
         // Recording errors never prevent the conversation itself. The lifecycle
         // retains failed/ambiguous state and will not issue another start.
         automatic.lifecycle.reconcile(members).catch((error: unknown) => {
+            if (isDeferredAudioStart(error) && automatic.lifecycle.failedAt === undefined) {
+                console.error("automatic_audio_start_deferred");
+                this.scheduleDeferredStart();
+                return;
+            }
             console.error("automatic_audio_reconcile_failed", recordingFailureCode(error));
             const code = error instanceof Error ? error.message : "";
             if (code === "audio_lifecycle_closed" || code === "audio_membership_unverified") return;
             if (code === "audio_lifecycle_unresolved") automatic.reportSkip?.("previous_failure");
             else automatic.reportSkip?.(automatic.lifecycle.failedAt === "stop" ? "stop_failed" : "start_failed");
         });
+    }
+
+    private scheduleDeferredStart(): void {
+        if (this.destroyed) return;
+        const now = Date.now();
+        const firstAt = this.deferredStart?.firstAt ?? now;
+        if (this.deferredStart) clearTimeout(this.deferredStart.timer);
+        const delay = Math.min(
+            CommunicationManager.DEFERRED_START_SETTLE_MS,
+            Math.max(0, firstAt + CommunicationManager.DEFERRED_START_MAX_WAIT_MS - now),
+        );
+        const timer = setTimeout(() => {
+            this.deferredStart = undefined;
+            if (!this.destroyed) this.reconcileAutomaticAudio();
+        }, delay);
+        this.deferredStart = { timer, firstAt };
     }
 
     public handleAutomaticIdentityChanged(): void {
@@ -486,6 +519,9 @@ export class CommunicationManager implements ICommunicationManager {
     }
 
     public destroy(): void {
+        this.destroyed = true;
+        if (this.deferredStart) clearTimeout(this.deferredStart.timer);
+        this.deferredStart = undefined;
         if (this.automaticAudio) {
             this.automaticAudio.lifecycle.close().catch(() => console.error("automatic_audio_shutdown_failed"));
         }
