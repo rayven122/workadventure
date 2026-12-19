@@ -7,6 +7,8 @@ import {
     liveCaptionRows,
     RESUMED_NOTICE_MS,
     showResumedNotice,
+    showTranslationBusyNotice,
+    TRANSLATION_BUSY_NOTICE_MS,
     TRANSLATION_LATE_MS,
     VISIBLE_SEGMENTS,
     visibleSegments,
@@ -36,6 +38,7 @@ function session(status: LiveCaptionSession["status"]): LiveCaptionSession {
         shedCount: 0,
         segments: [],
         resumedAtMs: undefined,
+        translationBusyAtMs: undefined,
     };
 }
 
@@ -123,5 +126,15 @@ describe("showResumedNotice", () => {
         expect(showResumedNotice(resumed, 1_000 + RESUMED_NOTICE_MS)).toBe(false);
         expect(showResumedNotice({ ...resumed, status: "paused" }, 1_000)).toBe(false);
         expect(showResumedNotice(session("active"), 1_000)).toBe(false);
+    });
+});
+
+describe("showTranslationBusyNotice", () => {
+    it("says translation is busy for a while after the back said so, only while captions run", () => {
+        const busy = { ...session("active"), translationBusyAtMs: 1_000 };
+        expect(showTranslationBusyNotice(busy, 1_000)).toBe(true);
+        expect(showTranslationBusyNotice(busy, 1_000 + TRANSLATION_BUSY_NOTICE_MS)).toBe(false);
+        expect(showTranslationBusyNotice({ ...busy, status: "stopped" }, 1_000)).toBe(false);
+        expect(showTranslationBusyNotice(session("active"), 1_000)).toBe(false);
     });
 });

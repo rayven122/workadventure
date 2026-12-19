@@ -53,6 +53,11 @@ export interface LiveCaptionSession extends LiveCaptionStateUpdate {
     segments: LiveCaptionShownSegment[];
     /** This browser's clock when the session came back from "paused" to "active". */
     resumedAtMs: number | undefined;
+    /**
+     * This browser's clock when the back said translation is busy (sent once, no "recovered" notice).
+     * Captions meanwhile arrive with the original only and a failed translation.
+     */
+    translationBusyAtMs: number | undefined;
 }
 
 export interface LiveCaptionSpaceState {
@@ -105,12 +110,18 @@ export function reduceLiveCaptionState(
     let retiredSessionIds = spaceState.retiredSessionIds;
     let segments: LiveCaptionShownSegment[] = [];
     let resumedAtMs: number | undefined;
+    let translationBusyAtMs: number | undefined;
     if (current && current.sessionId === update.sessionId) {
         segments = current.segments;
         resumedAtMs = current.status === "paused" && update.status === "active" ? nowMs : current.resumedAtMs;
+        translationBusyAtMs = current.translationBusyAtMs;
     } else if (current) {
         // A new session replaces the old one: whatever is still in flight for the old one is dropped.
         retiredSessionIds = retire(retiredSessionIds, current.sessionId);
+    }
+
+    if (update.reasonCode === "translation_busy") {
+        translationBusyAtMs = nowMs;
     }
 
     if (ENDED_STATUSES.has(update.status)) {
@@ -118,11 +129,11 @@ export function reduceLiveCaptionState(
         return {
             ...spaceState,
             retiredSessionIds: retire(retiredSessionIds, update.sessionId),
-            session: { ...update, segments: [], resumedAtMs: undefined },
+            session: { ...update, segments: [], resumedAtMs: undefined, translationBusyAtMs: undefined },
         };
     }
 
-    return { ...spaceState, retiredSessionIds, session: { ...update, segments, resumedAtMs } };
+    return { ...spaceState, retiredSessionIds, session: { ...update, segments, resumedAtMs, translationBusyAtMs } };
 }
 
 /**

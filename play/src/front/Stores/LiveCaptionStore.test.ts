@@ -237,4 +237,63 @@ describe("LiveCaptionStore", () => {
             expect(get(store).spaces[SPACE_A].session?.shedCount).toBe(3);
         });
     });
+
+    describe("with the reason codes of the back (OPS-479 #22)", () => {
+        it("pauses on busy and resumes on resumed, keeping the captions and the join", () => {
+            store.applyState(SPACE_A, state({ stateRevision: 10, joined: true }));
+            store.applySegment(SPACE_A, segment(), true);
+            store.applyState(SPACE_A, state({ status: "paused", stateRevision: 11, reasonCode: "busy", joined: true }));
+            nowMs = 7_000;
+            store.applyState(
+                SPACE_A,
+                state({ status: "active", stateRevision: 12, reasonCode: "resumed", joined: true }),
+            );
+
+            const session = get(store).spaces[SPACE_A].session;
+            expect(session?.status).toBe("active");
+            expect(session?.joined).toBe(true);
+            expect(session?.resumedAtMs).toBe(7_000);
+            expect(session?.segments).toHaveLength(1);
+        });
+
+        it("shows the cumulative shed count from throttled shed notices, in any state", () => {
+            store.applyState(SPACE_A, state({ stateRevision: 1 }));
+            store.applyState(SPACE_A, state({ status: "paused", stateRevision: 2, reasonCode: "busy" }));
+            store.applyState(SPACE_A, state({ status: "paused", stateRevision: 3, reasonCode: "shed", shedCount: 2 }));
+            store.applyState(
+                SPACE_A,
+                state({ status: "active", stateRevision: 4, reasonCode: "resumed", shedCount: 2 }),
+            );
+            store.applyState(SPACE_A, state({ status: "active", stateRevision: 5, reasonCode: "shed", shedCount: 5 }));
+            // A late, older shed notice does not lower the count.
+            store.applyState(SPACE_A, state({ status: "active", stateRevision: 4, reasonCode: "shed", shedCount: 3 }));
+
+            expect(get(store).spaces[SPACE_A].session?.shedCount).toBe(5);
+            expect(get(store).spaces[SPACE_A].session?.status).toBe("active");
+        });
+
+        it("keeps the original when translation is busy, and remembers the notice across later states", () => {
+            store.applyState(SPACE_A, state({ stateRevision: 1 }));
+            nowMs = 3_000;
+            store.applyState(SPACE_A, state({ stateRevision: 2, reasonCode: "translation_busy" }));
+            store.applySegment(SPACE_A, segment(), true);
+            store.applySegment(SPACE_A, segment({ revision: 2, translationStatus: "failed" }), true);
+            nowMs = 4_000;
+            store.applyState(SPACE_A, state({ stateRevision: 3, reasonCode: "shed", shedCount: 1 }));
+
+            const session = get(store).spaces[SPACE_A].session;
+            expect(session?.translationBusyAtMs).toBe(3_000);
+            expect(session?.segments[0].sourceText).toBe("合成の原文");
+            expect(session?.segments[0].translationStatus).toBe("failed");
+        });
+
+        it("accepts a new session whose state revision continues from the previous one", () => {
+            store.applyState(SPACE_A, state({ sessionId: "old", stateRevision: 20 }));
+            store.applyState(SPACE_A, state({ sessionId: "old", status: "stopped", stateRevision: 21 }));
+            store.applyState(SPACE_A, state({ sessionId: "new", status: "starting", stateRevision: 22 }));
+            store.applyState(SPACE_A, state({ sessionId: "new", status: "active", stateRevision: 23 }));
+
+            expect(get(store).spaces[SPACE_A].session).toMatchObject({ sessionId: "new", status: "active" });
+        });
+    });
 });

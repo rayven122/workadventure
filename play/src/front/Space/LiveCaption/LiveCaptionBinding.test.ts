@@ -5,7 +5,7 @@ import type { LiveCaptionSegmentMessage, LiveCaptionStateMessage } from "@workad
 import { LiveCaptionState, LiveCaptionTranslationStatus } from "@workadventure/messages";
 import { createLiveCaptionStore, liveCaptionViewStore } from "../../Stores/LiveCaptionStore";
 import type { LiveCaptionControls, LiveCaptionSpace } from "./LiveCaptionBinding";
-import { LiveCaptionBinding, toLiveCaptionStateUpdate } from "./LiveCaptionBinding";
+import { LiveCaptionBinding, toLiveCaptionSegmentUpdate, toLiveCaptionStateUpdate } from "./LiveCaptionBinding";
 
 // OPS-478: synthetic data only.
 const MEMBERS = new Set(["me", "other"]);
@@ -93,6 +93,15 @@ describe("LiveCaptionBinding", () => {
         segmentSubject.next({ liveCaptionSegment: segmentMessage({ speakerSpaceUserId: "outsider" }) });
 
         expect(get(store).spaces["room-a"].session?.segments).toHaveLength(0);
+    });
+
+    it("ignores a state value from a newer back, and treats an unknown translation status as pending", () => {
+        expect(toLiveCaptionStateUpdate(stateMessage({ state: 99 as LiveCaptionState }))).toBeUndefined();
+        expect(
+            toLiveCaptionSegmentUpdate(
+                segmentMessage({ translationStatus: 99 as LiveCaptionTranslationStatus, sourceLanguage: "fr" }),
+            ),
+        ).toMatchObject({ translationStatus: "pending", sourceLanguage: "" });
     });
 
     it("ignores a state this client does not know", () => {

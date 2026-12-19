@@ -42,6 +42,7 @@ const liveCaption: DeepPartial<Translation["liveCaption"]> = {
     translationPending: "翻訳中…",
     translationLate: "翻訳が遅れています。原文は届いています。",
     pausedNotice: "混雑のため字幕を一時停止しています。この間の発話は字幕にならないことがあります。",
+    translationBusyNotice: "翻訳が混んでいます。しばらくの間、原文だけになることがあります。",
     resumedNotice: "字幕が再開しました。",
     translationFailed: "翻訳できませんでした。原文だけを表示しています。",
     machineTranslation: "機械翻訳です。数字・日付・名前・否定は原文で確かめてください。",

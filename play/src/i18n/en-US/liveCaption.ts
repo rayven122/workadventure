@@ -41,6 +41,7 @@ const liveCaption: BaseTranslation = {
     translationPending: "Translating…",
     translationLate: "The translation is late. The original has arrived.",
     pausedNotice: "Captions are paused because the service is busy. Some speech may not be captioned meanwhile.",
+    translationBusyNotice: "Translation is busy. For a while, some captions may show the original only.",
     resumedNotice: "Captions resumed.",
     translationFailed: "Translation failed. Showing the original only.",
     machineTranslation: "Machine translation. Check numbers, dates, names and negations against the original.",
