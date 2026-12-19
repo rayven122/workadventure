@@ -518,6 +518,16 @@ export class SpaceToFrontDispatcher implements SpaceToFrontDispatcherInterface, 
             return;
         }
 
+        // OPS-479: a tab that did not declare live captions cannot show the mandatory notice and
+        // would throw on these events. The back never sends them; this is a second fence.
+        if (
+            (spaceEvent.event.$case === "liveCaptionState" || spaceEvent.event.$case === "liveCaptionSegment") &&
+            (receiverSpaceUser.liveCaptionVersion ?? 0) < 1
+        ) {
+            console.warn("live_caption_event_dropped_unsupported_receiver");
+            return;
+        }
+
         const receiverSocket = this._space._localConnectedUser.get(message.receiverUserId);
 
         if (!receiverSocket) {

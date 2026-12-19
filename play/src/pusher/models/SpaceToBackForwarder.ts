@@ -27,7 +27,7 @@ const debug = Debug("space-to-back-forwarder");
 export interface SpaceToBackForwarderInterface {
     recordingCursor?(connection: object): { spaceName: string; generation: string; sequence: number } | undefined;
     forwardShadowBarrier?(barrier: { spaceName: string; barrierId: string }): Promise<void>;
-    registerUser(client: PusherWebSocket, filterType: FilterType): Promise<void>;
+    registerUser(client: PusherWebSocket, filterType: FilterType, liveCaptionVersion?: number): Promise<void>;
     updateUser(spaceUser: PartialSpaceUser, updateMask: string[]): void;
     unregisterUser(socket: PusherWebSocket): Promise<void>;
     updateMetadata(metadata: { [key: string]: unknown }, senderId: string): void;
@@ -98,7 +98,7 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
         await Promise.all([...this.pendingMembership]);
         return this.flushMembership();
     }
-    async registerUser(client: PusherWebSocket, filterType: FilterType): Promise<void> {
+    async registerUser(client: PusherWebSocket, filterType: FilterType, liveCaptionVersion = 0): Promise<void> {
         const socketData = client.getUserData();
         const spaceUserId = socketData.spaceUserId;
 
@@ -149,6 +149,10 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
                 characterTextures: socketData.characterTextures,
                 visitCardUrl: socketData.visitCardUrl ?? undefined,
                 chatID: socketData.chatID ?? undefined,
+                // OPS-479: what this connection said it can display; bounded, never updated afterwards.
+                liveCaptionVersion: Number.isSafeInteger(liveCaptionVersion)
+                    ? Math.min(Math.max(liveCaptionVersion, 0), 1_000)
+                    : 0,
             }),
             lowercaseName: socketData.name.toLowerCase(),
         };
