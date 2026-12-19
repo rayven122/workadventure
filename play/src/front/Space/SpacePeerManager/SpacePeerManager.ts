@@ -24,6 +24,8 @@ import { gameManager } from "../../Phaser/Game/GameManager";
 import type { Streamable } from "../Streamable";
 import { deriveSwitchStore } from "../../Stores/InterruptorStore";
 import { AutomaticAudioPublisher } from "../../Livekit/AutomaticAudioPublisher";
+import { LiveCaptionBinding } from "../LiveCaption/LiveCaptionBinding";
+import { RAYVEN_LIVE_CAPTION_UI_ENABLED } from "../../Enum/EnvironmentVariable";
 import { DefaultCommunicationState } from "./DefaultCommunicationState";
 import { CommunicationMessageType } from "./CommunicationMessageType";
 import { WebRTCState } from "./WebRTCState";
@@ -150,6 +152,8 @@ export class SpacePeerManager {
     };
 
     private metadataSubscription: Subscription;
+    // OPS-478: captions of this space, only while the user is in it (undefined when the feature is off).
+    private liveCaptionBinding: LiveCaptionBinding | undefined;
     private pendingRecorderNameResolutionBySpace = new Map<string, PendingRecorderNameResolution>();
     private nextRecorderNameResolutionToken = 0;
 
@@ -162,8 +166,12 @@ export class SpacePeerManager {
         _bindMuteEventsToSpace: (space: SpaceInterface) => void = bindMuteEventsToSpace,
         private _notificationPlayingStore = notificationPlayingStore,
         private _recordingStore = recordingStore,
+        liveCaptionEnabled: boolean = RAYVEN_LIVE_CAPTION_UI_ENABLED,
     ) {
         this._communicationState = new DefaultCommunicationState();
+        if (liveCaptionEnabled) {
+            this.liveCaptionBinding = new LiveCaptionBinding(this.space);
+        }
         // OPS-275: while this browser sends to a recording room, show the existing recording
         // indicator under a key the manual-recording metadata never writes.
         const automaticRecordingKey = `automatic:${this.space.getName()}`;
@@ -283,6 +291,7 @@ export class SpacePeerManager {
                     throw new Error("Received a video peer with undefined spaceUserId");
                 }
                 this.videoPeers.set(streamable.spaceUserId, streamable);
+                this.updateLiveCaptionConversation();
             }),
         );
 
@@ -292,6 +301,7 @@ export class SpacePeerManager {
                     throw new Error("Received a video peer with undefined spaceUserId");
                 }
                 this.videoPeers.delete(streamable.spaceUserId);
+                this.updateLiveCaptionConversation();
             }),
         );
 
@@ -301,6 +311,7 @@ export class SpacePeerManager {
                     throw new Error("Received a screen-sharing peer with undefined spaceUserId");
                 }
                 this.screenSharingPeers.set(streamable.spaceUserId, streamable);
+                this.updateLiveCaptionConversation();
             }),
         );
 
@@ -310,6 +321,7 @@ export class SpacePeerManager {
                     throw new Error("Received a screen-sharing peer with undefined spaceUserId");
                 }
                 this.screenSharingPeers.delete(streamable.spaceUserId);
+                this.updateLiveCaptionConversation();
             }),
         );
 
@@ -576,8 +588,14 @@ export class SpacePeerManager {
         }
 
         this.metadataSubscription.unsubscribe();
+        this.liveCaptionBinding?.destroy();
+        this.liveCaptionBinding = undefined;
         this.cancelPendingRecorderNameResolution(this.space.getName());
         this._recordingStore.removeSpace(this.space.getName());
+    }
+
+    private updateLiveCaptionConversation(): void {
+        this.liveCaptionBinding?.setInConversation(this.videoPeers.size > 0 || this.screenSharingPeers.size > 0);
     }
 
     getPeer(): SimplePeerConnectionInterface | undefined {

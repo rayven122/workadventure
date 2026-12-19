@@ -29,6 +29,7 @@ import refreshPrompt from "./refreshPrompt";
 import randomNames from "./randomNames";
 import onboarding from "./onboarding";
 import recording from "./recording";
+import liveCaption from "./liveCaption";
 
 const hsb_DE = deepmerge(en_US, {
     audio,
@@ -60,6 +61,7 @@ const hsb_DE = deepmerge(en_US, {
     randomNames,
     onboarding,
     recording,
+    liveCaption,
 });
 
 export default hsb_DE;
