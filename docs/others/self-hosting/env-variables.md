@@ -50,6 +50,7 @@ Environment variables for the Play service (frontend and pusher).
 | `PROMETHEUS_AUTHORIZATION_TOKEN` | No | The token to access the Prometheus metrics. |
 | `PROMETHEUS_PORT` | No | The port to access the Prometheus metrics. If not set, the default port is used AND an authorization token is required. |
 | `ENABLE_CHAT` | No | Enable/disable the chat feature. Defaults to true |
+| `RAYVEN_LIVE_CAPTION_UI_ENABLED` | No | RAYVEN (OPS-478): show the live caption panel (start, stop, own-speech consent) in conversations. The back must also enable live captions. Defaults to false |
 | `ENABLE_CHAT_UPLOAD` | No | Enable/disable file upload in chat. Defaults to true |
 | `ENABLE_CHAT_ONLINE_LIST` | No | Enable/disable online users list in chat. Defaults to true |
 | `ENABLE_CHAT_DISCONNECTED_LIST` | No | Enable/disable offline users list in chat. Defaults to true |

@@ -29,6 +29,7 @@ import messageScreen from "./messageScreen";
 import randomNames from "./randomNames";
 import onboarding from "./onboarding";
 import recording from "./recording";
+import liveCaption from "./liveCaption";
 
 const fr_FR = deepmerge(en_US, {
     area,
@@ -60,6 +61,7 @@ const fr_FR = deepmerge(en_US, {
     randomNames,
     onboarding,
     recording,
+    liveCaption,
 });
 
 export default fr_FR;
