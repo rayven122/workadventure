@@ -55,6 +55,17 @@ export function isTranslationLate(segment: LiveCaptionShownSegment, nowMs: numbe
     return segment.translationStatus === "pending" && nowMs - segment.receivedAtMs >= TRANSLATION_LATE_MS;
 }
 
+/** How long the panel says that translation is busy (the back says it once, without an end). */
+export const TRANSLATION_BUSY_NOTICE_MS = 10_000;
+
+export function showTranslationBusyNotice(session: LiveCaptionSession | undefined, nowMs: number): boolean {
+    return (
+        isRunning(session) &&
+        session?.translationBusyAtMs !== undefined &&
+        nowMs - session.translationBusyAtMs < TRANSLATION_BUSY_NOTICE_MS
+    );
+}
+
 export function showResumedNotice(session: LiveCaptionSession | undefined, nowMs: number): boolean {
     return (
         session !== undefined &&

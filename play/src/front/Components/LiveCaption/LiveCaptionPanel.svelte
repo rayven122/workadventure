@@ -8,6 +8,7 @@
         isTranslationLate,
         liveCaptionRows,
         showResumedNotice,
+        showTranslationBusyNotice,
         visibleSegments,
     } from "./LiveCaptionPanelModel";
 
@@ -176,6 +177,11 @@
                     {#if session && session.status === "paused"}
                         <p class="m-0 mt-1 text-xs text-warning" data-testid="live-caption-paused">
                             {$LL.liveCaption.pausedNotice()}
+                        </p>
+                    {/if}
+                    {#if showTranslationBusyNotice(session, nowMs)}
+                        <p class="m-0 mt-1 text-xs text-warning" data-testid="live-caption-translation-busy">
+                            {$LL.liveCaption.translationBusyNotice()}
                         </p>
                     {/if}
                     {#if showResumedNotice(session, nowMs)}
