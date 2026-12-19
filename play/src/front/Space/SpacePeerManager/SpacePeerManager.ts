@@ -24,7 +24,9 @@ import { gameManager } from "../../Phaser/Game/GameManager";
 import type { Streamable } from "../Streamable";
 import { deriveSwitchStore } from "../../Stores/InterruptorStore";
 import { AutomaticAudioPublisher } from "../../Livekit/AutomaticAudioPublisher";
-import { LiveCaptionBinding } from "../LiveCaption/LiveCaptionBinding";
+import { LiveCaptionBinding, liveCaptionControls } from "../LiveCaption/LiveCaptionBinding";
+import { liveCaptionAudioOptions } from "../LiveCaption/LiveCaptionMicrophone";
+import { liveCaptionStore } from "../../Stores/LiveCaptionStore";
 import { RAYVEN_LIVE_CAPTION_UI_ENABLED } from "../../Enum/EnvironmentVariable";
 import { DefaultCommunicationState } from "./DefaultCommunicationState";
 import { CommunicationMessageType } from "./CommunicationMessageType";
@@ -170,7 +172,12 @@ export class SpacePeerManager {
     ) {
         this._communicationState = new DefaultCommunicationState();
         if (liveCaptionEnabled) {
-            this.liveCaptionBinding = new LiveCaptionBinding(this.space);
+            this.liveCaptionBinding = new LiveCaptionBinding(
+                this.space,
+                liveCaptionStore,
+                liveCaptionControls,
+                liveCaptionAudioOptions,
+            );
         }
         // OPS-275: while this browser sends to a recording room, show the existing recording
         // indicator under a key the manual-recording metadata never writes.

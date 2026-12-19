@@ -1,10 +1,11 @@
 import { Subject } from "rxjs";
-import { get } from "svelte/store";
-import { describe, expect, it, vi } from "vitest";
+import { get, writable } from "svelte/store";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LiveCaptionSegmentMessage, LiveCaptionStateMessage } from "@workadventure/messages";
 import { LiveCaptionState, LiveCaptionTranslationStatus } from "@workadventure/messages";
 import { createLiveCaptionStore, liveCaptionViewStore } from "../../Stores/LiveCaptionStore";
-import type { LiveCaptionControls, LiveCaptionSpace } from "./LiveCaptionBinding";
+import type { LiveCaptionControls, LiveCaptionMicrophoneState, LiveCaptionSpace } from "./LiveCaptionBinding";
+import { SILENCE_END_MS } from "./LiveCaptionAudioSender";
 import {
     LiveCaptionBinding,
     liveCaptionVersionToDeclare,
@@ -213,5 +214,91 @@ describe("LiveCaptionBinding", () => {
         expect(roomControls?.speakerName("other")).toBe("Synthetic other");
         expect(roomControls?.isMe("me")).toBe(true);
         expect(roomControls?.isMe("other")).toBe(false);
+    });
+
+    describe("sending the user's own speech (OPS-488)", () => {
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        function setupWithMicrophone() {
+            vi.useFakeTimers();
+            const fake = createFakeSpace();
+            const store = createLiveCaptionStore();
+            const controls = new Map<string, LiveCaptionControls>();
+            const microphone = writable<LiveCaptionMicrophoneState>({
+                microphoneOn: true,
+                track: { enabled: true, readyState: "live" } as MediaStreamTrack,
+                speaking: false,
+            });
+            const createRecorder = vi.fn(() => ({
+                mimeType: "audio/webm;codecs=opus",
+                finish: () => Promise.resolve(new Blob([new Uint8Array(10)])),
+                abort: vi.fn(),
+            }));
+            const binding = new LiveCaptionBinding(fake.space, store, controls, { microphone, createRecorder });
+            return { ...fake, store, controls, microphone, createRecorder, binding };
+        }
+
+        async function speakOnce(microphone: ReturnType<typeof setupWithMicrophone>["microphone"]) {
+            microphone.update((m) => ({ ...m, speaking: true }));
+            vi.setSystemTime(Date.now() + 2_000);
+            microphone.update((m) => ({ ...m, speaking: false }));
+            await vi.advanceTimersByTimeAsync(SILENCE_END_MS);
+        }
+
+        const audioEvents = (emitBackEvent: ReturnType<typeof vi.fn>) =>
+            emitBackEvent.mock.calls.filter(([message]) => message.event.$case === "liveCaptionAudio");
+
+        it("sends audio only after the user explicitly joined and the back confirmed it", async () => {
+            const { stateSubject, microphone, controls, emitBackEvent } = setupWithMicrophone();
+            stateSubject.next({ liveCaptionState: stateMessage() });
+            await speakOnce(microphone);
+            expect(audioEvents(emitBackEvent)).toHaveLength(0);
+
+            controls.get("room-a")?.setJoined("session-1", true);
+            await speakOnce(microphone);
+            expect(audioEvents(emitBackEvent)).toHaveLength(0);
+
+            stateSubject.next({ liveCaptionState: stateMessage({ stateRevision: 2, joined: true }) });
+            await speakOnce(microphone);
+            expect(audioEvents(emitBackEvent)).toHaveLength(1);
+        });
+
+        it("does not rejoin automatically after a reconnect, and tells the back the user is not joined", async () => {
+            const { stateSubject, microphone, emitBackEvent } = setupWithMicrophone();
+            // A new binding (after re-entry or reconnect) receives a state saying the user is still joined.
+            stateSubject.next({ liveCaptionState: stateMessage({ joined: true }) });
+            await speakOnce(microphone);
+
+            expect(audioEvents(emitBackEvent)).toHaveLength(0);
+            expect(emitBackEvent.mock.calls.map(([message]) => message.event)).toContainEqual({
+                $case: "liveCaptionJoin",
+                liveCaptionJoin: { captionSessionId: "session-1", joined: false },
+            });
+        });
+
+        it("needs a new explicit choice for a new session", async () => {
+            const { stateSubject, microphone, controls, emitBackEvent } = setupWithMicrophone();
+            stateSubject.next({ liveCaptionState: stateMessage() });
+            controls.get("room-a")?.setJoined("session-1", true);
+            stateSubject.next({
+                liveCaptionState: stateMessage({ captionSessionId: "session-2", joined: true, stateRevision: 1 }),
+            });
+            await speakOnce(microphone);
+
+            expect(audioEvents(emitBackEvent)).toHaveLength(0);
+        });
+
+        it("sends nothing while the conversation microphone is muted", async () => {
+            const { stateSubject, microphone, controls, emitBackEvent } = setupWithMicrophone();
+            stateSubject.next({ liveCaptionState: stateMessage() });
+            controls.get("room-a")?.setJoined("session-1", true);
+            stateSubject.next({ liveCaptionState: stateMessage({ stateRevision: 2, joined: true }) });
+            microphone.update((m) => ({ ...m, microphoneOn: false }));
+            await speakOnce(microphone);
+
+            expect(audioEvents(emitBackEvent)).toHaveLength(0);
+        });
     });
 });
