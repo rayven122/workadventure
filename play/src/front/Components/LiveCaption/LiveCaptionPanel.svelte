@@ -172,7 +172,8 @@
                             {session.joined ? $LL.liveCaption.joinedNotice() : $LL.liveCaption.notice()}
                         </p>
                     {/if}
-                    {#if session && (session.status === "stopped" || session.status === "failed")}
+                    {#if session && (session.status === "stopped" || session.status === "failed") && !(session.reasonCode === "unsupported_client" && row.availability === "available")}
+                        <!-- OPS-499: once everyone supports captions again, do not keep saying an older tab blocks them. -->
                         <p class="m-0 mt-2 text-xs text-white/80" data-testid="live-caption-reason">
                             {reasonText(session.reasonCode)}
                         </p>
