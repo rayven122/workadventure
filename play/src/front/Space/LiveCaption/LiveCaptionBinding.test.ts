@@ -357,6 +357,58 @@ describe("LiveCaptionBinding", () => {
             expect(audioEvents(emitBackEvent)).toHaveLength(0);
         });
 
+        it("stops sending on unsupported_client, drops the utterance in progress, and never resumes by itself", async () => {
+            const { stateSubject, segmentSubject, microphone, controls, createRecorder, emitBackEvent, store } =
+                setupWithMicrophone();
+            const idle = (reasonCode: string, stateRevision: number) =>
+                stateSubject.next({
+                    liveCaptionState: stateMessage({
+                        captionSessionId: "",
+                        state: LiveCaptionState.LIVE_CAPTION_STATE_IDLE,
+                        reasonCode,
+                        stateRevision,
+                    }),
+                });
+            idle("available", 1);
+            stateSubject.next({ liveCaptionState: stateMessage({ stateRevision: 2 }) });
+            controls.get("room-a")?.setJoined("session-1", true);
+            stateSubject.next({ liveCaptionState: stateMessage({ stateRevision: 3, joined: true }) });
+            await speakOnce(microphone);
+            expect(audioEvents(emitBackEvent)).toHaveLength(1);
+
+            // An older tab joins while this user is speaking.
+            microphone.update((m) => ({ ...m, speaking: true }));
+            stateSubject.next({
+                liveCaptionState: stateMessage({
+                    stateRevision: 4,
+                    joined: true,
+                    state: LiveCaptionState.LIVE_CAPTION_STATE_STOPPED,
+                    reasonCode: "unsupported_client",
+                }),
+            });
+            const inProgress = createRecorder.mock.results.at(-1)?.value as { abort: ReturnType<typeof vi.fn> };
+            expect(inProgress.abort).toHaveBeenCalled();
+            idle("unsupported_client", 5);
+            // A result of the old session that arrives late is not shown.
+            segmentSubject.next({ liveCaptionSegment: segmentMessage({ segmentId: "late" }) });
+            microphone.update((m) => ({ ...m, speaking: false }));
+            await speakOnce(microphone);
+
+            // Everyone supports captions again: nothing restarts, nothing is sent, no join is sent.
+            idle("available", 6);
+            await speakOnce(microphone);
+            controls.get("room-a")?.setJoined("session-1", true);
+
+            expect(audioEvents(emitBackEvent)).toHaveLength(1);
+            const joins = emitBackEvent.mock.calls.filter(([message]) => message.event.$case === "liveCaptionJoin");
+            expect(joins).toHaveLength(1);
+            expect(emitBackEvent.mock.calls.some(([message]) => message.event.$case === "liveCaptionStart")).toBe(
+                false,
+            );
+            expect(get(store).spaces["room-a"].session?.segments).toHaveLength(0);
+            expect(get(store).spaces["room-a"].availability).toBe("available");
+        });
+
         it("sends nothing while the conversation microphone is muted", async () => {
             const { stateSubject, microphone, controls, emitBackEvent } = setupWithMicrophone();
             stateSubject.next({ liveCaptionState: stateMessage() });
