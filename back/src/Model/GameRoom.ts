@@ -60,6 +60,14 @@ import { VariablesManager } from "../Services/VariablesManager";
 import type { AreaPropertyVariable } from "../Services/AreaPropertyVariablesManager";
 import { AreaPropertyVariablesManager } from "../Services/AreaPropertyVariablesManager";
 import { AreaZoneTracker } from "./AreaZoneTracker";
+import type { RestrictedZone } from "./AreaBoundary";
+import {
+    PARKED_POSITION,
+    canShareProximity,
+    canStandAt,
+    isAreaBoundaryEnforced,
+    restrictedZones,
+} from "./AreaBoundary";
 import type { BrothersFinder } from "./BrothersFinder";
 import { Group } from "./Group";
 import { PositionNotifier } from "./PositionNotifier";
@@ -110,6 +118,9 @@ export class GameRoom implements BrothersFinder {
 
     private readonly _userMoveStream = new Subject<{ user: User; oldPosition: PointInterface }>();
     public readonly userMoveStream = this._userMoveStream.asObservable();
+
+    /** Users already logged once for a rejected move (OPS-485); one line per connection, not per move. */
+    private readonly boundaryRejectedUsers = new WeakSet<User>();
 
     private readonly _destroyRoomStream = new Subject<void>();
     public readonly destroyRoomStream = this._destroyRoomStream.asObservable();
@@ -277,7 +288,13 @@ export class GameRoom implements BrothersFinder {
         if (positionMessage === undefined) {
             throw new Error("Missing position message");
         }
-        const position = ProtobufUtils.toPointInterface(positionMessage);
+        let position = ProtobufUtils.toPointInterface(positionMessage);
+        // OPS-485: a (re)connection must not start inside a zone the user cannot enter.
+        const zones = this.boundaryZones();
+        if (zones.length > 0 && !canStandAt(zones, position, joinRoomMessage.tag)) {
+            position = { ...position, ...PARKED_POSITION, moving: false };
+            console.info("area_boundary_join_parked");
+        }
 
         // Check if there's a stale connection from the same browser tab and kill it immediately
         // This prevents "ghost" users appearing when a user reconnects after a network disruption
@@ -423,6 +440,15 @@ export class GameRoom implements BrothersFinder {
     }
 
     public updatePosition(user: User, userPosition: PointInterface): void {
+        // OPS-485: keep the last valid position instead of one inside a zone the user cannot enter.
+        const zones = this.boundaryZones();
+        if (zones.length > 0 && !canStandAt(zones, userPosition, user.tags)) {
+            if (!this.boundaryRejectedUsers.has(user)) {
+                this.boundaryRejectedUsers.add(user);
+                console.info("area_boundary_move_rejected");
+            }
+            return;
+        }
         const oldPosition = user.getPosition();
         user.setPosition(userPosition);
         this.updateUserGroup(user);
@@ -467,11 +493,19 @@ export class GameRoom implements BrothersFinder {
                         this.connectCallback,
                         this.disconnectCallback,
                         this.positionNotifier,
+                        (candidate, target) => this.canJoinGroup(candidate, target.getUsers()),
                     );
                     this.groups.set(group.getId(), group);
                 }
             }
         } else {
+            // OPS-485: a member who moved across a restricted zone's border leaves a bubble it can no longer share.
+            if (!this.canJoinGroup(user, group.getUsers())) {
+                this.leaveGroup(user);
+                this.updateUserGroup(user);
+                return;
+            }
+
             let hasKickOutSomeone = false;
             let followingMembers: User[] = [];
 
@@ -543,16 +577,23 @@ export class GameRoom implements BrothersFinder {
                         this.leaveGroup(member);
                     }
 
-                    // Re-create a group with the followers
-                    const newGroup: Group = new Group(
-                        this._roomUrl,
-                        [user, ...followingMembers],
-                        this.groupRadius,
-                        this.connectCallback,
-                        this.disconnectCallback,
-                        this.positionNotifier,
-                    );
-                    this.groups.set(newGroup.getId(), newGroup);
+                    // Re-create a group with the followers that may share a bubble (OPS-485)
+                    const members = [user];
+                    for (const member of followingMembers) {
+                        if (this.canJoinGroup(member, members)) members.push(member);
+                    }
+                    if (members.length > 1) {
+                        const newGroup: Group = new Group(
+                            this._roomUrl,
+                            members,
+                            this.groupRadius,
+                            this.connectCallback,
+                            this.disconnectCallback,
+                            this.positionNotifier,
+                            (candidate, target) => this.canJoinGroup(candidate, target.getUsers()),
+                        );
+                        this.groups.set(newGroup.getId(), newGroup);
+                    }
                 } else {
                     this.leaveGroup(user);
                 }
@@ -621,6 +662,9 @@ export class GameRoom implements BrothersFinder {
             if (currentUser.silent) {
                 continue;
             }
+            if (!this.canJoinGroup(user, [currentUser])) {
+                continue;
+            }
 
             const distance = GameRoom.computeDistance(user, currentUser); // compute distance between peers.
 
@@ -634,6 +678,9 @@ export class GameRoom implements BrothersFinder {
             if (group.isFull() || group.isLocked()) {
                 continue;
             }
+            if (!this.canJoinGroup(user, group.getUsers())) {
+                continue;
+            }
             const distance = GameRoom.computeDistanceBetweenPositions(user.getPosition(), group.getPosition());
             if (distance <= minimumDistanceFound && distance <= this.groupRadius) {
                 minimumDistanceFound = distance;
@@ -642,6 +689,23 @@ export class GameRoom implements BrothersFinder {
         }
 
         return matchingItem;
+    }
+
+    /** Restricted zones of the current map when the boundary is enforced (OPS-485); empty otherwise. */
+    public boundaryZones(): RestrictedZone[] {
+        if (!isAreaBoundaryEnforced()) return [];
+        const wam = this.getWam();
+        return wam ? restrictedZones(wam.areas) : [];
+    }
+
+    /** Whether the user may share a bubble with every one of these members (OPS-485). */
+    private canJoinGroup(user: User, members: Iterable<User>): boolean {
+        const zones = this.boundaryZones();
+        if (zones.length === 0) return true;
+        for (const member of members) {
+            if (member !== user && !canShareProximity(zones, user, member)) return false;
+        }
+        return true;
     }
 
     public static computeDistance(user1: User, user2: User): number {
