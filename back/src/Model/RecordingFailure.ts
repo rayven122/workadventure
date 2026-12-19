@@ -45,3 +45,20 @@ export function recordingFailureCode(error: unknown): string {
     }
     return "unknown";
 }
+
+/**
+ * OPS-490: the participants changed while the durable intent was being written, before any
+ * Egress was requested, and the intent was closed as dirty. Nothing remote is left running,
+ * so the lifecycle may evaluate the latest participants again (bounded, after they settle).
+ * Every other start failure stays final.
+ */
+export class DeferredAudioStart extends Error {
+    readonly deferred = true;
+    constructor() {
+        super("audio_membership_changed_before_start");
+    }
+}
+
+export function isDeferredAudioStart(error: unknown): error is DeferredAudioStart {
+    return error instanceof DeferredAudioStart;
+}
