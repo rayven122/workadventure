@@ -29,6 +29,7 @@ import locate from "./locate";
 import randomNames from "./randomNames";
 import onboarding from "./onboarding";
 import recording from "./recording";
+import liveCaption from "./liveCaption";
 
 const pt_BR = deepmerge(en_US, {
     audio,
@@ -60,6 +61,7 @@ const pt_BR = deepmerge(en_US, {
     randomNames,
     onboarding,
     recording,
+    liveCaption,
 });
 
 export default pt_BR;

@@ -44,8 +44,10 @@
     import { analyticsClient } from "../Administration/AnalyticsClient";
     import type { WorkAdventureComponent } from "../../types/component";
     import { LL } from "../../i18n/i18n-svelte";
+    import { RAYVEN_LIVE_CAPTION_UI_ENABLED } from "../Enum/EnvironmentVariable";
     import { mapEditorSideBarWidthStore } from "./MapEditor/MapEditorSideBarWidthStore";
     import ActionBar from "./ActionBar/ActionBar.svelte";
+    import LiveCaptionPanel from "./LiveCaption/LiveCaptionPanel.svelte";
     import ActionBarButton from "./ActionBar/ActionBarButton.svelte";
 
     import HelpWebRtcSettingsPopup from "./HelpSettings/HelpWebRtcSettingsPopup.svelte";
@@ -403,6 +405,10 @@
 
             {#if $showRecordingList}
                 <RecordingsListModal />
+            {/if}
+
+            {#if RAYVEN_LIVE_CAPTION_UI_ENABLED}
+                <LiveCaptionPanel />
             {/if}
 
             {#if !$highlightFullScreen}

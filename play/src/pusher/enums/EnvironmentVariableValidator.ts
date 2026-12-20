@@ -236,6 +236,11 @@ export const EnvironmentVariables = z.object({
     ENABLE_CHAT: BoolAsString.optional()
         .transform((val) => toBool(val, true))
         .describe("Enable/disable the chat feature. Defaults to true"),
+    RAYVEN_LIVE_CAPTION_UI_ENABLED: BoolAsString.optional()
+        .transform((val) => toBool(val, false))
+        .describe(
+            "RAYVEN (OPS-478): show the live caption panel (start, stop, own-speech consent) in conversations. The back must also enable live captions. Defaults to false",
+        ),
     ENABLE_CHAT_UPLOAD: BoolAsString.optional()
         .transform((val) => toBool(val, true))
         .describe("Enable/disable file upload in chat. Defaults to true"),
