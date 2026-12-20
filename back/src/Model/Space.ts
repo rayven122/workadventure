@@ -776,6 +776,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             for (const user of [...users.values()]) {
                 if (this.admitUser(user)) continue;
                 this.removeUser(watcher, user.spaceUserId);
+                this.communicationManager.handleUserRevoked?.(user);
                 revoked++;
             }
         }
@@ -783,6 +784,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             for (const user of [...users.values()]) {
                 if (this.admitUser(user)) continue;
                 this.deleteUserToNotify(watcher, user);
+                this.communicationManager.handleUserRevoked?.(user);
                 revoked++;
             }
         }

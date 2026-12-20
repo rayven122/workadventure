@@ -20,6 +20,8 @@ export interface ICommunicationState<T extends ICommunicationStrategy> {
     handleUserToNotifyAdded(user: SpaceUser): Promise<StateTransitionResult<T> | ICommunicationState<T> | void>;
     handleUserToNotifyDeleted(user: SpaceUser): Promise<StateTransitionResult<T> | ICommunicationState<T> | void>;
     switchState(targetCommunicationType: string): void;
+    /** OPS-485: see ICommunicationStrategy.revokeUser. */
+    revokeUser?(user: SpaceUser): void;
     finalize(): void;
     handleMeetingConnectionRestartMessage(
         meetingConnectionRestartMessage: MeetingConnectionRestartMessage,

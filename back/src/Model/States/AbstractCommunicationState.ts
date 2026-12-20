@@ -61,6 +61,9 @@ export abstract class CommunicationState<T extends ICommunicationStrategy> imple
         this._currentStrategy.deleteUser(user);
         return Promise.resolve();
     }
+    revokeUser(user: SpaceUser): void {
+        this._currentStrategy.revokeUser?.(user);
+    }
     handleUserUpdated(user: SpaceUser): Promise<StateTransitionResult<T> | ICommunicationState<T> | void> {
         this._currentStrategy.updateUser(user);
         return Promise.resolve();

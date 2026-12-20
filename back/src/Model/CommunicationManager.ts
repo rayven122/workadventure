@@ -198,6 +198,10 @@ export class CommunicationManager implements ICommunicationManager {
         await this.evaluateAndHandleTransition(user);
     }
 
+    public handleUserRevoked(user: SpaceUser): void {
+        this.lifecycleManager.getCurrentState().revokeUser?.(user);
+    }
+
     public async handleUserUpdated(user: SpaceUser): Promise<void> {
         this.reconcileAutomaticAudio();
         await this.lifecycleManager.getCurrentState().handleUserUpdated(user);

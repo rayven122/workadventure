@@ -19,6 +19,9 @@ import type { SpacesWatcher } from "../src/Model/SpacesWatcher";
 import type { User, UserSocket } from "../src/Model/User";
 import { Point } from "../src/Model/Websocket/MessageUserPosition";
 import { SocketManager } from "../src/Services/SocketManager";
+import { LivekitCommunicationStrategy } from "../src/Model/Strategies/LivekitCommunicationStrategy";
+import { LiveKitService } from "../src/Model/Services/LivekitService";
+import type { ICommunicationSpace } from "../src/Model/Interfaces/ICommunicationSpace";
 
 // Synthetic map (OPS-485): an employee wing on top (0..1000 x 0..500) and an intern wing below it.
 const EMPLOYEE = "rayven-employee";
@@ -512,6 +515,10 @@ describe("space admission with the area boundary", () => {
             pusher,
             new Map(),
         );
+        const handleUserRevoked = vi.fn();
+        (
+            space as unknown as { communicationManager: { handleUserRevoked: typeof handleUserRevoked } }
+        ).communicationManager.handleUserRevoked = handleUserRevoked;
         space.addUser(pusher, SpaceUser.fromPartial({ spaceUserId: "former", uuid: "i", tags: [] }));
         space.addUser(pusher, SpaceUser.fromPartial({ spaceUserId: "employee", uuid: "e", tags: [EMPLOYEE] }));
         expect([...space.getAllUsers()].map((user) => user.spaceUserId)).toEqual(["former", "employee"]);
@@ -529,6 +536,9 @@ describe("space admission with the area boundary", () => {
         expect(updatePosition).toHaveBeenCalledOnce();
         expect([...space.getAllUsers()].map((user) => user.spaceUserId)).toEqual(["employee"]);
         expect(info.mock.calls).toContainEqual(["area_boundary_space_revoked count=1"]);
+        // The media session is cut server-side too, not only by asking the client to leave.
+        expect(handleUserRevoked).toHaveBeenCalledOnce();
+        expect(handleUserRevoked.mock.calls[0][0]).toMatchObject({ spaceUserId: "former" });
     });
 
     it("re-checks earlier participants when someone joins, e.g. after the owning room was loaded", async () => {
@@ -554,5 +564,38 @@ describe("space admission with the area boundary", () => {
         rooms.set(roomUrl, office);
         space.addUser(pusher, SpaceUser.fromPartial({ spaceUserId: "employee", uuid: "e", tags: [EMPLOYEE] }));
         expect([...space.getAllUsers()].map((user) => user.spaceUserId)).toEqual(["employee"]);
+    });
+});
+
+describe("cutting the media of a revoked user (OPS-485)", () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it("removes the participant from the LiveKit room on the server", async () => {
+        const removeParticipant = vi.fn().mockResolvedValue(undefined);
+        const space = { getSpaceName: () => "world.board" } as unknown as ICommunicationSpace;
+        const strategy = new LivekitCommunicationStrategy(space, { removeParticipant } as never);
+        strategy.revokeUser(SpaceUser.fromPartial({ spaceUserId: "former", uuid: "i" }));
+        await vi.waitFor(() => expect(removeParticipant).toHaveBeenCalledWith("world.board", "former"));
+    });
+
+    it("calls the LiveKit room service with the participant identity and tolerates one already gone", async () => {
+        const removeParticipant = vi.fn().mockResolvedValue(undefined);
+        const service = new LiveKitService(
+            "http://livekit.local",
+            "api-key",
+            "api-secret",
+            "ws://livekit.local",
+            "https://play.local",
+            () => ({ removeParticipant }) as never,
+            () => ({}) as never,
+            () => ({}) as never,
+        );
+        await service.removeParticipant("world.board", "former");
+        expect(removeParticipant).toHaveBeenCalledWith(expect.any(String), "former");
+
+        removeParticipant.mockRejectedValueOnce(new Error("participant not found"));
+        await expect(service.removeParticipant("world.board", "former")).resolves.toBeUndefined();
+        removeParticipant.mockRejectedValueOnce(new Error("unavailable"));
+        await expect(service.removeParticipant("world.board", "former")).rejects.toThrow("unavailable");
     });
 });
