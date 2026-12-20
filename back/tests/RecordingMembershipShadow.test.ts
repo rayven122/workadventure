@@ -66,4 +66,17 @@ describe("RecordingMembershipShadow", () => {
         expect(observer.retire("space")).toBeUndefined();
         expect(observer.observe("space", cursor(0, "space", newer))).toBe(false);
     });
+    it("OPS-547: judges a space's start by the arrival order, not the processing order", () => {
+        const observer = new RecordingMembershipShadow();
+        const afterJoinA = observer.admit(cursor(0, "A", newer));
+        const afterJoinB = observer.admit(cursor(0, "B", newest));
+        const afterReplay = observer.admit(cursor(0, "C", generation));
+        // B is processed first; A (arrived before B) still starts, the old replay does not
+        expect(observer.observe("B", cursor(0, "B", newest), afterJoinB)).toBe(true);
+        expect(observer.observe("A", cursor(0, "A", newer), afterJoinA)).toBe(true);
+        expect(observer.observe("C", cursor(0, "C", generation), afterReplay)).toBe(false);
+        // a malformed generation does not move the arrival order
+        expect(observer.admit(cursor(0, "D", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"))).toBe(newest);
+        expect(observer.admit(undefined)).toBe(newest);
+    });
 });
