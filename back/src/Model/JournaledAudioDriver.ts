@@ -191,11 +191,11 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         const egressId = this.getEgressId();
         if (!journal || !egressId || this.failed) throw new Error("audio_journal_unresolved");
         let journalFailed = false;
-        let egressStopped = false;
+        let egressStopReported = false;
         const markEgressStopped = () => {
             this.egressStopped = true;
-            if (egressStopped) return;
-            egressStopped = true;
+            if (egressStopReported) return;
+            egressStopReported = true;
             this.media.onEgressStopped?.();
         };
         if (!this.captureDuringStop) {

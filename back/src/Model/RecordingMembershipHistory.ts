@@ -65,7 +65,7 @@ export class RecordingMembershipHistory {
     }
 
     /**
-     * OPS-547: the stop was requested. Publishers are disconnected and nobody new is invited, so
+     * OPS-547: the Egress stop is confirmed. Publishers are disconnected and nobody new is invited, so
      * later changes are outside the recorded media; they are not recorded (their timestamps can
      * fall after the file's end). finish() still rejects any observation after the file's end.
      */
