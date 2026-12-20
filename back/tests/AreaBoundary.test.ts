@@ -484,6 +484,25 @@ describe("space admission with the area boundary", () => {
         expect(board([EMPLOYEE])).toBe(true);
     });
 
+    it("matches a room name with surrounding spaces the way the browser names the space (OPS-529)", async () => {
+        vi.stubEnv("RAYVEN_AREA_BOUNDARY_ENFORCED", "true");
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        vi.spyOn(console, "log").mockImplementation(() => undefined);
+        const padded = {
+            ...meetingArea("board", 100, 100),
+            properties: [{ type: "livekitRoomProperty", id: "prop-board", roomName: " board " }],
+        };
+        const { manager, pusher } = setup([employeeWing, padded]);
+        // The browser keeps a non-blank name untrimmed before slugifying it.
+        const browserName = `world.${slugifyJitsiRoomName(" board ", roomUrl).trim()}`;
+        const board = await admit(manager, pusher, browserName);
+        expect(board([])).toBe(false);
+        expect(board([EMPLOYEE])).toBe(true);
+        // The trimmed form (used elsewhere in the back) is still closed too.
+        const trimmed = await admit(manager, pusher, `world.${slugifyJitsiRoomName("board", roomUrl).trim()}`);
+        expect(trimmed([])).toBe(false);
+    });
+
     it("checks every meeting-room area that shares the name, not only a single match", async () => {
         vi.stubEnv("RAYVEN_AREA_BOUNDARY_ENFORCED", "true");
         vi.spyOn(console, "error").mockImplementation(() => undefined);
