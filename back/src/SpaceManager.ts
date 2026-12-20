@@ -52,7 +52,11 @@ const spaceManager = {
         const membershipQueues = new Map<string, RecordingMembershipQueue>();
         let disconnected = false;
 
-        const handleMessage = async (message: PusherToBackSpaceMessage, queued: boolean): Promise<void> => {
+        const handleMessage = async (
+            message: PusherToBackSpaceMessage,
+            queued: boolean,
+            arrivedAfter?: string,
+        ): Promise<void> => {
             try {
                 if (!message.message) {
                     console.error("Empty message received");
@@ -66,7 +70,11 @@ const spaceManager = {
                 if (process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true") {
                     const evidenceSpace = membershipSpace(message);
                     if (evidenceSpace) {
-                        shadowValid = membershipShadow.observe(evidenceSpace, message.recordingMembershipCursor);
+                        shadowValid = membershipShadow.observe(
+                            evidenceSpace,
+                            message.recordingMembershipCursor,
+                            arrivedAfter,
+                        );
                         if (!shadowValid) console.error("recording_membership_shadow_invalid");
                     }
                 }
@@ -76,7 +84,12 @@ const spaceManager = {
                         break;
                     }
                     case "leaveSpaceMessage": {
-                        socketManager.handleLeaveSpaceMessage(pusher, message.message.leaveSpaceMessage);
+                        // OPS-547: an in-order leave is the producer's last message of its generation
+                        // for this space (its end barrier). Anything else leaves no final cursor.
+                        const final = shadowValid
+                            ? membershipShadow.retire(message.message.leaveSpaceMessage.spaceName)
+                            : undefined;
+                        socketManager.handleLeaveSpaceMessage(pusher, message.message.leaveSpaceMessage, final);
                         break;
                     }
                     case "updateSpaceUserMessage": {
@@ -187,6 +200,9 @@ const spaceManager = {
                 handleMessage(message, false).catch(() => console.error("recording_membership_message_failed"));
                 return;
             }
+            // OPS-547: the generation order is the arrival order, taken before the per-space queues
+            // (which may run spaces out of order); each space keeps its own processing order.
+            const arrivedAfter = membershipShadow.admit(message.recordingMembershipCursor);
             let queue = membershipQueues.get(space);
             if (!queue) {
                 queue = new RecordingMembershipQueue(() => membershipShadow.invalidate(space));
@@ -196,14 +212,16 @@ const spaceManager = {
             queue
                 .enqueue(async () => {
                     started = true;
-                    await handleMessage(message, true);
+                    await handleMessage(message, true, arrivedAfter);
                 })
                 .catch(() => {
                     console.error("recording_membership_queue_invalid");
                     // Evidence is poisoned, but don't lose normal membership traffic.
                     // A disconnected transport must never resurrect its users.
                     if (!started && !disconnected)
-                        handleMessage(message, false).catch(() => console.error("recording_membership_message_failed"));
+                        handleMessage(message, false, arrivedAfter).catch(() =>
+                            console.error("recording_membership_message_failed"),
+                        );
                 });
         })
             .on("error", (e) => {

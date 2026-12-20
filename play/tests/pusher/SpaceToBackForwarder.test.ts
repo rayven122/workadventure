@@ -92,6 +92,91 @@ describe("SpaceToBackForwarder", () => {
         await flushPromises();
         expect(write).not.toHaveBeenCalled();
     });
+    describe("OPS-547: the leave ends the shadow generation", () => {
+        const setup = () => {
+            const write = vi.fn();
+            const connection = mock<BackSpaceConnection>({ write, closed: false });
+            const space = { name: "room", spaceStreamToBackPromise: Promise.resolve(connection) } as unknown as Space;
+            const forwarder = new SpaceToBackForwarder(space, eventProcessor, undefined, () => true);
+            const track = (operation: Promise<void>) =>
+                (forwarder as unknown as { trackMembership(p: Promise<void>): Promise<void> }).trackMembership(
+                    operation,
+                );
+            const cursors = () =>
+                write.mock.calls.map((call) => ({
+                    kind: call[0].message.$case as string,
+                    cursor: call[0].recordingMembershipCursor,
+                }));
+            return { connection, forwarder, write, track, cursors };
+        };
+        it("numbers an in-order leave and nothing of this generation afterwards", async () => {
+            const { connection, forwarder, write, cursors } = setup();
+            const join = forwarder.recordingCursor(connection);
+            forwarder.leaveSpace();
+            forwarder.syncLocalUsersWithServer([]);
+            await forwarder.forwardShadowBarrier({ spaceName: "room", barrierId: "id" });
+            await flushPromises();
+            expect(cursors()).toEqual([
+                { kind: "leaveSpaceMessage", cursor: { spaceName: "room", generation: join?.generation, sequence: 1 } },
+                { kind: "syncSpaceUsersMessage", cursor: undefined },
+            ]);
+            expect(forwarder.recordingCursor(connection)).toBeUndefined();
+            expect(write).toHaveBeenCalledTimes(2);
+        });
+        it("drops a barrier that crossed the final leave instead of sending it unnumbered", async () => {
+            const { connection, forwarder, track, cursors } = setup();
+            forwarder.recordingCursor(connection);
+            let resolve!: () => void;
+            const pending = track(
+                new Promise<void>((done) => {
+                    resolve = done;
+                }),
+            );
+            const barrier = forwarder.forwardShadowBarrier({ spaceName: "room", barrierId: "id" });
+            resolve();
+            await pending;
+            forwarder.leaveSpace(); // the leave is queued before the barrier's write
+            await barrier;
+            await flushPromises();
+            expect(cursors().map((entry) => entry.kind)).toEqual(["leaveSpaceMessage"]);
+            expect(cursors()[0]?.cursor).toBeDefined();
+        });
+        it("sends the leave without a number after an ambiguous membership query", async () => {
+            const { connection, forwarder, track, cursors } = setup();
+            forwarder.recordingCursor(connection);
+            await expect(track(Promise.reject(new Error("timeout")))).rejects.toThrow();
+            forwarder.leaveSpace();
+            await flushPromises();
+            expect(cursors()).toEqual([{ kind: "leaveSpaceMessage", cursor: undefined }]);
+        });
+        it("sends the leave without a number while a membership query is still pending", async () => {
+            const { connection, forwarder, track, cursors } = setup();
+            forwarder.recordingCursor(connection);
+            let resolve!: () => void;
+            const pending = track(
+                new Promise<void>((done) => {
+                    resolve = done;
+                }),
+            );
+            forwarder.leaveSpace();
+            await flushPromises();
+            resolve();
+            await pending;
+            expect(cursors()).toEqual([{ kind: "leaveSpaceMessage", cursor: undefined }]);
+        });
+        it("issues strictly increasing generations, in the order they are first written", () => {
+            const connection = mock<BackSpaceConnection>({ write: vi.fn(), closed: false });
+            const generations = ["a", "b", "c"].map((name) => {
+                const space = { name, spaceStreamToBackPromise: Promise.resolve(connection) } as unknown as Space;
+                return new SpaceToBackForwarder(space, eventProcessor, undefined, () => true).recordingCursor(
+                    connection,
+                )?.generation;
+            });
+            for (const generation of generations) expect(generation).toMatch(/^[0-9a-f-]{36}$/);
+            expect([...generations].sort()).toEqual(generations);
+            expect(new Set(generations).size).toBe(3);
+        });
+    });
     it("rejects client-supplied recording invitations and disconnects", () => {
         const space = mock<Space>({ users: new Map() });
         const forwarder = new SpaceToBackForwarder(space, eventProcessor);

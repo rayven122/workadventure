@@ -40,6 +40,8 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             allowStage?: boolean;
             /** OPS-290: subjects who never reached the recording room. */
             getMissingSubjects?: () => string[] | undefined;
+            /** OPS-547: the Egress stop is confirmed (called once per stop, before the transfer when the driver reports it). */
+            onEgressStopped?: () => void;
         } = {},
     ) {}
 
@@ -189,6 +191,13 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         const egressId = this.getEgressId();
         if (!journal || !egressId || this.failed) throw new Error("audio_journal_unresolved");
         let journalFailed = false;
+        let egressStopReported = false;
+        const markEgressStopped = () => {
+            this.egressStopped = true;
+            if (egressStopReported) return;
+            egressStopReported = true;
+            this.media.onEgressStopped?.();
+        };
         if (!this.captureDuringStop) {
             try {
                 await journal.dirty();
@@ -199,13 +208,8 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         try {
             // Stop even if journaling failed; never leave recording running just
             // because the audit service is unavailable.
-            await this.driver.stop({
-                ...options,
-                onStopped: () => {
-                    this.egressStopped = true;
-                },
-            });
-            this.egressStopped = true;
+            await this.driver.stop({ ...options, onStopped: markEgressStopped });
+            markEgressStopped();
             let proof: QuarantinedAudioProof | void = undefined;
             if (this.observeStoppedBoundary) {
                 try {
