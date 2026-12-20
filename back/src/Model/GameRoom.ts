@@ -121,6 +121,8 @@ export class GameRoom implements BrothersFinder {
 
     /** Users already logged once for a rejected move (OPS-485); one line per connection, not per move. */
     private readonly boundaryRejectedUsers = new WeakSet<User>();
+    /** Users parked off the map at join (OPS-485): they share no bubble until a valid move releases them. */
+    private readonly parkedUsers = new WeakSet<User>();
 
     private readonly _destroyRoomStream = new Subject<void>();
     public readonly destroyRoomStream = this._destroyRoomStream.asObservable();
@@ -291,7 +293,8 @@ export class GameRoom implements BrothersFinder {
         let position = ProtobufUtils.toPointInterface(positionMessage);
         // OPS-485: a (re)connection must not start inside a zone the user cannot enter.
         const zones = this.boundaryZones();
-        if (zones.length > 0 && !canStandAt(zones, position, joinRoomMessage.tag)) {
+        const parked = zones.length > 0 && !canStandAt(zones, position, joinRoomMessage.tag);
+        if (parked) {
             position = { ...position, ...PARKED_POSITION, moving: false };
             console.info("area_boundary_join_parked");
         }
@@ -345,6 +348,7 @@ export class GameRoom implements BrothersFinder {
             undefined,
             tabId,
         );
+        if (parked) this.parkedUsers.add(user);
 
         this.users.set(user.id, user);
         let set = this.usersByUuid.get(user.uuid);
@@ -449,6 +453,7 @@ export class GameRoom implements BrothersFinder {
             }
             return;
         }
+        this.parkedUsers.delete(user);
         const oldPosition = user.getPosition();
         user.setPosition(userPosition);
         this.updateUserGroup(user);
@@ -700,10 +705,13 @@ export class GameRoom implements BrothersFinder {
 
     /** Whether the user may share a bubble with every one of these members (OPS-485). */
     private canJoinGroup(user: User, members: Iterable<User>): boolean {
+        // Everyone parked shares the same off-map spot; being "close" there means nothing.
+        if (this.parkedUsers.has(user)) return false;
         const zones = this.boundaryZones();
-        if (zones.length === 0) return true;
         for (const member of members) {
-            if (member !== user && !canShareProximity(zones, user, member)) return false;
+            if (member === user) continue;
+            if (this.parkedUsers.has(member)) return false;
+            if (zones.length > 0 && !canShareProximity(zones, user, member)) return false;
         }
         return true;
     }

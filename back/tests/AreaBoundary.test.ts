@@ -226,6 +226,27 @@ describe("GameRoom with the area boundary", () => {
         expect(intern.getPosition()).toMatchObject({ x: 500, y: 700 });
     });
 
+    it("never groups users parked on the same off-map spot, until a valid move releases them", async () => {
+        vi.stubEnv("RAYVEN_AREA_BOUNDARY_ENFORCED", "true");
+        vi.spyOn(console, "info").mockImplementation(() => undefined);
+        const { world, connected } = await room([employeeWing, internLobby]);
+        const first = await world.join(socket(), joinMessage("intern-1", 100, 100, []));
+        const second = await world.join(socket(), joinMessage("intern-2", 900, 400, []));
+        expect(first.getPosition()).toMatchObject({ x: PARKED_POSITION.x, y: PARKED_POSITION.y });
+        expect(second.getPosition()).toMatchObject({ x: PARKED_POSITION.x, y: PARKED_POSITION.y });
+        expect(first.group).toBeUndefined();
+        expect(second.group).toBeUndefined();
+        expect(connected).toHaveLength(0);
+
+        // One released next to the lobby: still no bubble with the one left parked.
+        world.updatePosition(first, new Point(500, 700));
+        expect(first.group).toBeUndefined();
+        // Both released next to each other: a normal bubble.
+        world.updatePosition(second, new Point(510, 700));
+        expect(second.group).toBeDefined();
+        expect(second.group).toBe(first.group);
+    });
+
     it("does not form a bubble across the zone's wall, but does between two employees", async () => {
         vi.stubEnv("RAYVEN_AREA_BOUNDARY_ENFORCED", "true");
         const { world, connected } = await room([employeeWing]);
@@ -354,18 +375,23 @@ describe("space admission with the area boundary", () => {
         (manager as unknown as { resolvedRooms: Map<string, unknown> }).resolvedRooms.set(roomUrl, office);
         const proximity = (manager as unknown as { proximityGroups: Map<string, unknown> }).proximityGroups;
         for (const [name, group] of groups) proximity.set(name, group);
-        const pusher = { watchSpace: vi.fn(), unwatchSpace: vi.fn() } as unknown as SpacesWatcher;
+        const pusher = {
+            watchSpace: vi.fn(),
+            unwatchSpace: vi.fn(),
+            write: vi.fn(),
+            id: "pusher",
+        } as unknown as SpacesWatcher;
         return { manager, pusher };
     }
 
-    async function admit(manager: SocketManager, pusher: SpacesWatcher, spaceName: string) {
+    async function admit(manager: SocketManager, pusher: SpacesWatcher, spaceName: string, fromRoom = roomUrl) {
         vi.spyOn((await import("../src/Model/Space")).Space.prototype, "addWatcher").mockImplementation(
             () => undefined,
         );
         await manager.handleJoinSpaceMessage(pusher, {
             spaceName,
             world: "world",
-            roomUrl,
+            roomUrl: fromRoom,
             filterType: FilterType.ALL_USERS,
             propertiesToSync: [],
         });
@@ -407,7 +433,10 @@ describe("space admission with the area boundary", () => {
         vi.spyOn(console, "error").mockImplementation(() => undefined);
         vi.spyOn(console, "log").mockImplementation(() => undefined);
         const position = { x: 500, y: 300 };
-        const group = { getUsers: () => [{ getPosition: () => position, uuid: "e", isLogged: true }] };
+        const group = {
+            getRoomUrl: () => roomUrl,
+            getUsers: () => [{ getPosition: () => position, uuid: "e", isLogged: true }],
+        };
         const { manager, pusher } = setup([employeeWing], new Map([["room#1#1", group]]));
 
         const bubble = await admit(manager, pusher, "world.room#1#1");
@@ -433,6 +462,97 @@ describe("space admission with the area boundary", () => {
         const employee = SpaceUser.fromPartial({ spaceUserId: "employee", uuid: "e", tags: [EMPLOYEE] });
         expect(() => space.addUser(pusher, intern)).toThrow("Space admission denied by the area boundary");
         space.syncUsersFromPusher(pusher, [intern, employee]);
+        expect([...space.getAllUsers()].map((user) => user.spaceUserId)).toEqual(["employee"]);
+    });
+
+    it("judges a meeting room by the room that owns it, not by the room of whoever created the space", async () => {
+        vi.stubEnv("RAYVEN_AREA_BOUNDARY_ENFORCED", "true");
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        vi.spyOn(console, "log").mockImplementation(() => undefined);
+        const { manager, pusher } = setup([employeeWing, meetingArea("board", 100, 100)]);
+        const board = await admit(
+            manager,
+            pusher,
+            `world.${slugifyJitsiRoomName("board", roomUrl).trim()}`,
+            "https://office.example.com/~/elsewhere/other.wam",
+        );
+        expect(board([])).toBe(false);
+        expect(board([EMPLOYEE])).toBe(true);
+    });
+
+    it("checks every meeting-room area that shares the name, not only a single match", async () => {
+        vi.stubEnv("RAYVEN_AREA_BOUNDARY_ENFORCED", "true");
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        vi.spyOn(console, "log").mockImplementation(() => undefined);
+        const inside = meetingArea("board", 100, 100);
+        const outside = { ...meetingArea("board", 100, 700), id: "area-board-2" };
+        const { manager, pusher } = setup([employeeWing, inside, outside]);
+        const board = await admit(manager, pusher, `world.${slugifyJitsiRoomName("board", roomUrl).trim()}`);
+        expect(board([])).toBe(false);
+        expect(board([EMPLOYEE])).toBe(true);
+    });
+
+    it("revokes a participant once the bubble moves into the zone, and after a move of a member", async () => {
+        vi.stubEnv("RAYVEN_AREA_BOUNDARY_ENFORCED", "true");
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        vi.spyOn(console, "log").mockImplementation(() => undefined);
+        const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+        const position = { x: 500, y: 700 };
+        const group = {
+            spaceName: "room#1#1",
+            getRoomUrl: () => roomUrl,
+            getUsers: () => [{ getPosition: () => position, uuid: "e", isLogged: true }],
+        };
+        const { manager, pusher } = setup([employeeWing], new Map([["room#1#1", group]]));
+        await admit(manager, pusher, "world.room#1#1");
+        const space = (manager as unknown as { spaces: Map<string, Space> }).spaces.get("world.room#1#1");
+        if (!space) throw new Error("space not created");
+        (space as unknown as { users: Map<SpacesWatcher, Map<string, SpaceUser>> }).users.set(pusher, new Map());
+        (space as unknown as { usersToNotify: Map<SpacesWatcher, Map<string, SpaceUser>> }).usersToNotify.set(
+            pusher,
+            new Map(),
+        );
+        space.addUser(pusher, SpaceUser.fromPartial({ spaceUserId: "former", uuid: "i", tags: [] }));
+        space.addUser(pusher, SpaceUser.fromPartial({ spaceUserId: "employee", uuid: "e", tags: [EMPLOYEE] }));
+        expect([...space.getAllUsers()].map((user) => user.spaceUserId)).toEqual(["former", "employee"]);
+
+        // The remaining member walks inside; a former member whose client ignored "leave" is dropped on that move.
+        position.y = 300;
+        const office = { boundaryZones: () => restrictedZones([employeeWing]) } as unknown as GameRoom;
+        vi.spyOn(office, "boundaryZones");
+        const updatePosition = vi.fn();
+        (office as unknown as { updatePosition: typeof updatePosition }).updatePosition = updatePosition;
+        manager.handleUserMovesMessage(office, { group } as unknown as User, {
+            position: { x: 500, y: 300, direction: PositionMessage_Direction.UP, moving: false },
+            viewport: { left: 0, top: 0, right: 100, bottom: 100 },
+        });
+        expect(updatePosition).toHaveBeenCalledOnce();
+        expect([...space.getAllUsers()].map((user) => user.spaceUserId)).toEqual(["employee"]);
+        expect(info.mock.calls).toContainEqual(["area_boundary_space_revoked count=1"]);
+    });
+
+    it("re-checks earlier participants when someone joins, e.g. after the owning room was loaded", async () => {
+        vi.stubEnv("RAYVEN_AREA_BOUNDARY_ENFORCED", "true");
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        vi.spyOn(console, "log").mockImplementation(() => undefined);
+        vi.spyOn(console, "info").mockImplementation(() => undefined);
+        const { manager, pusher } = setup([employeeWing, meetingArea("board", 100, 100)]);
+        const rooms = (manager as unknown as { resolvedRooms: Map<string, unknown> }).resolvedRooms;
+        const office = rooms.get(roomUrl);
+        rooms.clear();
+        const name = `world.${slugifyJitsiRoomName("board", roomUrl).trim()}`;
+        await admit(manager, pusher, name, "https://office.example.com/~/elsewhere/other.wam");
+        const space = (manager as unknown as { spaces: Map<string, Space> }).spaces.get(name);
+        if (!space) throw new Error("space not created");
+        (space as unknown as { users: Map<SpacesWatcher, Map<string, SpaceUser>> }).users.set(pusher, new Map());
+        (space as unknown as { usersToNotify: Map<SpacesWatcher, Map<string, SpaceUser>> }).usersToNotify.set(
+            pusher,
+            new Map(),
+        );
+        // The owning room is not loaded yet: nothing to judge against.
+        space.addUser(pusher, SpaceUser.fromPartial({ spaceUserId: "early", uuid: "i", tags: [] }));
+        rooms.set(roomUrl, office);
+        space.addUser(pusher, SpaceUser.fromPartial({ spaceUserId: "employee", uuid: "e", tags: [EMPLOYEE] }));
         expect([...space.getAllUsers()].map((user) => user.spaceUserId)).toEqual(["employee"]);
     });
 });

@@ -82,6 +82,7 @@ import type { Zone, ZonePosition } from "../Model/Zone";
 import type { Admin } from "../Model/Admin";
 import { Space } from "../Model/Space";
 import {
+    isTheLivekitAreaForSpace,
     resolveScheduledWorkAdventureRoom,
     type TrustedWorkAdventureArea,
     workAdventureScheduleKey,
@@ -279,6 +280,7 @@ export class SocketManager {
 
         // update position in the world
         room.updatePosition(user, ProtobufUtils.toPointInterface(position));
+        this.revokeBubbleSpaceAfterMove(room, user);
         //room.setViewport(client, client.viewport);
     }
 
@@ -1504,7 +1506,7 @@ export class SocketManager {
                 initialTarget !== "bubble" &&
                     this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName)?.mapUnavailable === true,
                 probe,
-                (spaceUser) => this.isAdmittedByAreaBoundary(joinSpaceMessage, localSpaceName, spaceUser),
+                (spaceUser) => this.isAdmittedByAreaBoundary(localSpaceName, spaceUser),
             );
             this.spaces.set(joinSpaceMessage.spaceName, space);
             clientEventsEmitter.newSpaceSubject.next(space);
@@ -1526,25 +1528,50 @@ export class SocketManager {
     }
 
     /**
-     * OPS-485: re-read on every admission from server-held state (room, map and bubbles), never from the client.
-     * A bubble that holds someone standing in a zone the user cannot enter, or a meeting-room area overlapping
-     * such a zone, is closed to that user. Tags are the ones the pusher set from the trusted role source.
+     * OPS-485: re-read on every admission from server-held state (rooms, maps and bubbles), never from the client
+     * and never from the room of whoever created the space. A bubble that holds someone standing in a zone the
+     * user cannot enter is closed to that user, judged with the zones of the bubble's own room. A meeting room is
+     * closed when any loaded room has a LiveKit area for this space overlapping such a zone; the space name is
+     * salted with the room URL, so a match belongs to that room, and several matching areas are all checked.
+     * Tags are the ones the pusher set from the trusted role source.
      */
-    private isAdmittedByAreaBoundary(
-        joinSpaceMessage: JoinSpaceMessage,
-        localSpaceName: string | undefined,
-        spaceUser: SpaceUser,
-    ): boolean {
-        if (localSpaceName === undefined || !joinSpaceMessage.roomUrl) return true;
-        const room = this.resolvedRooms.get(joinSpaceMessage.roomUrl);
-        const zones = room?.boundaryZones() ?? [];
-        if (zones.length === 0) return true;
+    private isAdmittedByAreaBoundary(localSpaceName: string | undefined, spaceUser: SpaceUser): boolean {
+        if (localSpaceName === undefined) return true;
         const group = this.proximityGroups.get(localSpaceName);
         if (group) {
-            return group.getUsers().every((member) => canStandAt(zones, member.getPosition(), spaceUser.tags));
+            const zones = this.resolvedRooms.get(group.getRoomUrl())?.boundaryZones() ?? [];
+            return (
+                zones.length === 0 ||
+                group.getUsers().every((member) => canStandAt(zones, member.getPosition(), spaceUser.tags))
+            );
         }
-        const area = this.meetingRoomOf(joinSpaceMessage.roomUrl, localSpaceName)?.area;
-        return area === undefined || canUseArea(zones, area, spaceUser.tags);
+        for (const room of this.resolvedRooms.values()) {
+            const zones = room.boundaryZones();
+            if (zones.length === 0) continue;
+            for (const area of room.getWam()?.areas ?? []) {
+                if (
+                    isTheLivekitAreaForSpace(area, room.roomUrl, localSpaceName) &&
+                    !canUseArea(zones, area, spaceUser.tags)
+                ) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * OPS-485: after a move, a bubble may now stand in a restricted zone. Drop from its space anyone the boundary
+     * no longer admits, such as a former member whose client ignored the request to leave.
+     */
+    private revokeBubbleSpaceAfterMove(room: GameRoom, user: User): void {
+        const group = user.group;
+        if (!group || room.boundaryZones().length === 0) return;
+        for (const space of this.spaces.values()) {
+            if (proximityGroupSpaceName(space.name, space.world) === group.spaceName) {
+                space.revokeUnadmittedUsers();
+            }
+        }
     }
 
     /**

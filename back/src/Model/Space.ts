@@ -408,6 +408,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         }
         this.audioMembershipRevision++;
         this.assertAdmissionAllowed();
+        // OPS-485: whoever got in while the boundary could not judge them (room not loaded yet) is re-checked.
+        this.revokeUnadmittedUsers();
         try {
             const usersList = this.usersList(sourceWatcher);
             usersList.set(spaceUser.spaceUserId, spaceUser);
@@ -762,6 +764,30 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         }
 
         debug(`${this.name} => watcher removed ${watcher.id}`);
+    }
+
+    /**
+     * OPS-485: drop every participant the area boundary no longer admits, for instance when a bubble moved into
+     * a restricted zone or the room of a meeting-room area was loaded after someone joined. Returns how many.
+     */
+    public revokeUnadmittedUsers(): number {
+        let revoked = 0;
+        for (const [watcher, users] of this.users) {
+            for (const user of [...users.values()]) {
+                if (this.admitUser(user)) continue;
+                this.removeUser(watcher, user.spaceUserId);
+                revoked++;
+            }
+        }
+        for (const [watcher, users] of this.usersToNotify) {
+            for (const user of [...users.values()]) {
+                if (this.admitUser(user)) continue;
+                this.deleteUserToNotify(watcher, user);
+                revoked++;
+            }
+        }
+        if (revoked > 0) console.info(`area_boundary_space_revoked count=${revoked}`);
+        return revoked;
     }
 
     public addUserToNotify(sourceWatcher: SpacesWatcher, spaceUser: SpaceUser) {

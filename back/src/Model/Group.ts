@@ -65,6 +65,11 @@ export class Group implements Movable, CustomJsonReplacerInterface {
         return Array.from(this.users.values());
     }
 
+    /** The URL of the room this bubble belongs to (OPS-485: its boundary zones). */
+    public getRoomUrl(): string {
+        return this.roomId;
+    }
+
     getId(): number {
         return this.id;
     }
