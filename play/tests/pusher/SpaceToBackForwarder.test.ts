@@ -123,6 +123,24 @@ describe("SpaceToBackForwarder", () => {
             expect(forwarder.recordingCursor(connection)).toBeUndefined();
             expect(write).toHaveBeenCalledTimes(2);
         });
+        it("drops a barrier that crossed the final leave instead of sending it unnumbered", async () => {
+            const { connection, forwarder, track, cursors } = setup();
+            forwarder.recordingCursor(connection);
+            let resolve!: () => void;
+            const pending = track(
+                new Promise<void>((done) => {
+                    resolve = done;
+                }),
+            );
+            const barrier = forwarder.forwardShadowBarrier({ spaceName: "room", barrierId: "id" });
+            resolve();
+            await pending;
+            forwarder.leaveSpace(); // the leave is queued before the barrier's write
+            await barrier;
+            await flushPromises();
+            expect(cursors().map((entry) => entry.kind)).toEqual(["leaveSpaceMessage"]);
+            expect(cursors()[0]?.cursor).toBeDefined();
+        });
         it("sends the leave without a number after an ambiguous membership query", async () => {
             const { connection, forwarder, track, cursors } = setup();
             forwarder.recordingCursor(connection);

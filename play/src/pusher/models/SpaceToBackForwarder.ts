@@ -325,6 +325,10 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
                     return;
                 }
                 const kind = pusherToBackSpaceMessage?.$case;
+                // OPS-547: a barrier that crossed the final leave would arrive unnumbered after the
+                // generation ended and poison a later re-entry on this connection. Unanswered, the
+                // back's request simply fails (it was already closed by the leave).
+                if (kind === "recordingEvidenceBarrier" && this.evidenceSealed) return;
                 const query =
                     kind === "spaceQueryMessage" ? pusherToBackSpaceMessage.spaceQueryMessage.query?.$case : undefined;
                 const isMembership =
