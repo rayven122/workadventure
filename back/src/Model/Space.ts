@@ -774,23 +774,29 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
      * a restricted zone or the room of a meeting-room area was loaded after someone joined. Returns how many.
      */
     public revokeUnadmittedUsers(): number {
-        let revoked = 0;
-        for (const [watcher, users] of this.users) {
-            for (const user of [...users.values()]) {
-                if (this.admitUser(user)) continue;
-                this.removeUser(watcher, user.spaceUserId);
+        const revokedIds = new Set<string>();
+        // Cut the media first, while the user is still a member: the remaining peers are told who to drop by a
+        // private event whose sender must still be found in this space.
+        for (const users of [...this.users.values(), ...this.usersToNotify.values()]) {
+            for (const user of users.values()) {
+                if (revokedIds.has(user.spaceUserId) || this.admitUser(user)) continue;
+                revokedIds.add(user.spaceUserId);
                 this.communicationManager.handleUserRevoked?.(user);
-                revoked++;
             }
         }
+        // Then clear the notification registry (removeUser alone would not) and the membership.
         for (const [watcher, users] of this.usersToNotify) {
             for (const user of [...users.values()]) {
-                if (this.admitUser(user)) continue;
-                this.deleteUserToNotify(watcher, user);
-                this.communicationManager.handleUserRevoked?.(user);
-                revoked++;
+                if (revokedIds.has(user.spaceUserId)) this.deleteUserToNotify(watcher, user);
             }
         }
+        for (const [watcher, users] of this.users) {
+            for (const user of [...users.values()]) {
+                if (!revokedIds.has(user.spaceUserId)) continue;
+                this.removeUser(watcher, user.spaceUserId);
+            }
+        }
+        const revoked = revokedIds.size;
         if (revoked > 0) console.info(`area_boundary_space_revoked count=${revoked}`);
         return revoked;
     }
@@ -901,8 +907,16 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         });
     }
 
-    public dispatchPrivateEvent(privateEvent: PrivateEvent) {
-        const sender = this.getAllUsers().find((user) => user.spaceUserId === privateEvent.senderUserId);
+    /**
+     * @param serverRevocation OPS-485: set only by the server when it cuts a revoked user's media. The revoked user
+     * may be watch-only (in usersToNotify), so they are also looked up there; a client can never set this.
+     */
+    public dispatchPrivateEvent(privateEvent: PrivateEvent, serverRevocation = false) {
+        const sender =
+            this.getAllUsers().find((user) => user.spaceUserId === privateEvent.senderUserId) ??
+            (serverRevocation
+                ? this.getUsersToNotify().find((user) => user.spaceUserId === privateEvent.senderUserId)
+                : undefined);
         if (!sender) {
             // If the sender is the receiver, it means the message is sent from the server itself.
             // This is a special case, where (if the receiver is gone), we don't want to throw an error.

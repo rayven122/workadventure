@@ -153,6 +153,31 @@ export class WebRTCCommunicationStrategy implements ICommunicationStrategy {
         this.cleanupUserToNotifyMessages(user.spaceUserId);
     }
 
+    /**
+     * OPS-485: a user the area boundary revoked may ignore the request to leave and keep a live P2P connection
+     * (the client does not close a peer that is sending or receiving media on a plain removal). Tell every peer
+     * connected to them, in either direction, to close that connection, and forget the connections.
+     * Called while the user is still a member, so the private event can name them as its sender.
+     */
+    public revokeUser(user: SpaceUser): void {
+        const revokedId = user.spaceUserId;
+        const peers = new Set<string>(this._connections.getConnections(revokedId));
+        for (const [from, to] of this._connections.getAllConnections()) {
+            if (to === revokedId) peers.add(from);
+        }
+        for (const peer of peers) {
+            try {
+                this.sendWebRTCDisconnect(revokedId, peer, true);
+            } catch (error) {
+                console.error("area_boundary_media_revoke_failed", error);
+                Sentry.captureException(error);
+            }
+            this._connections.removeConnection(peer, revokedId);
+        }
+        this._connections.removeUser(revokedId);
+        this._connections.removeUserToNotify(revokedId);
+    }
+
     public updateUser(user: SpaceUser): void {
         // TODO: remove the handleUserMediaUpdate function after testing
         //this.handleUserMediaUpdate(user);
@@ -226,21 +251,24 @@ export class WebRTCCommunicationStrategy implements ICommunicationStrategy {
         });
     }
 
-    private sendWebRTCDisconnect(senderId: string, receiverId: string): void {
+    private sendWebRTCDisconnect(senderId: string, receiverId: string, serverRevocation = false): void {
         this._connections.removeConnection(senderId, receiverId);
-        this._space.dispatchPrivateEvent({
-            spaceName: this._space.getSpaceName(),
-            receiverUserId: receiverId,
-            senderUserId: senderId,
-            spaceEvent: {
-                event: {
-                    $case: "webRtcDisconnectMessage",
-                    webRtcDisconnectMessage: {
-                        userId: senderId,
+        this._space.dispatchPrivateEvent(
+            {
+                spaceName: this._space.getSpaceName(),
+                receiverUserId: receiverId,
+                senderUserId: senderId,
+                spaceEvent: {
+                    event: {
+                        $case: "webRtcDisconnectMessage",
+                        webRtcDisconnectMessage: {
+                            userId: senderId,
+                        },
                     },
                 },
             },
-        });
+            serverRevocation,
+        );
     }
 
     initialize(users: ReadonlyMap<string, SpaceUser>, usersToNotify: ReadonlyMap<string, SpaceUser>): Promise<void> {

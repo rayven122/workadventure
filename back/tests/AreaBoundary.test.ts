@@ -21,6 +21,7 @@ import { Point } from "../src/Model/Websocket/MessageUserPosition";
 import { SocketManager } from "../src/Services/SocketManager";
 import { LivekitCommunicationStrategy } from "../src/Model/Strategies/LivekitCommunicationStrategy";
 import { LiveKitService } from "../src/Model/Services/LivekitService";
+import { WebRTCCommunicationStrategy } from "../src/Model/Strategies/WebRTCCommunicationStrategy";
 import type { ICommunicationSpace } from "../src/Model/Interfaces/ICommunicationSpace";
 
 // Synthetic map (OPS-485): an employee wing on top (0..1000 x 0..500) and an intern wing below it.
@@ -515,11 +516,26 @@ describe("space admission with the area boundary", () => {
             pusher,
             new Map(),
         );
-        const handleUserRevoked = vi.fn();
-        (
-            space as unknown as { communicationManager: { handleUserRevoked: typeof handleUserRevoked } }
-        ).communicationManager.handleUserRevoked = handleUserRevoked;
-        space.addUser(pusher, SpaceUser.fromPartial({ spaceUserId: "former", uuid: "i", tags: [] }));
+        // Record who is still a member when the media is cut: the revoked user must still be there.
+        const membersWhenRevoked: string[][] = [];
+        const handleUserRevoked = vi.fn((_user: SpaceUser) => {
+            membersWhenRevoked.push(space.getAllUsers().map((user) => user.spaceUserId));
+        });
+        const communication = (
+            space as unknown as {
+                communicationManager: {
+                    handleUserRevoked: typeof handleUserRevoked;
+                    handleUserToNotifyDeleted: (user: SpaceUser) => Promise<void>;
+                };
+            }
+        ).communicationManager;
+        communication.handleUserRevoked = handleUserRevoked;
+        const handleUserToNotifyDeleted = vi
+            .spyOn(communication, "handleUserToNotifyDeleted")
+            .mockResolvedValue(undefined);
+        const former = SpaceUser.fromPartial({ spaceUserId: "former", uuid: "i", tags: [] });
+        space.addUser(pusher, former);
+        space.addUserToNotify(pusher, former);
         space.addUser(pusher, SpaceUser.fromPartial({ spaceUserId: "employee", uuid: "e", tags: [EMPLOYEE] }));
         expect([...space.getAllUsers()].map((user) => user.spaceUserId)).toEqual(["former", "employee"]);
 
@@ -539,6 +555,10 @@ describe("space admission with the area boundary", () => {
         // The media session is cut server-side too, not only by asking the client to leave.
         expect(handleUserRevoked).toHaveBeenCalledOnce();
         expect(handleUserRevoked.mock.calls[0][0]).toMatchObject({ spaceUserId: "former" });
+        expect(membersWhenRevoked).toEqual([["former", "employee"]]);
+        // The notification registry of the communication manager is cleared as well.
+        expect(handleUserToNotifyDeleted).toHaveBeenCalledWith(expect.objectContaining({ spaceUserId: "former" }));
+        expect(space.getUsersToNotify().map((user) => user.spaceUserId)).toEqual([]);
     });
 
     it("sends and accepts live captions only for members the boundary admits right now", async () => {
@@ -587,6 +607,37 @@ describe("space admission with the area boundary", () => {
         ]);
         const versions = (space as unknown as { liveCaptionVersions: Map<string, number> }).liveCaptionVersions;
         expect([...versions.keys()]).toEqual(["employee"]);
+    });
+
+    it("names a watch-only revoked user as the sender only for the server's revocation", async () => {
+        vi.stubEnv("RAYVEN_AREA_BOUNDARY_ENFORCED", "true");
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        vi.spyOn(console, "log").mockImplementation(() => undefined);
+        const { manager, pusher } = setup([employeeWing]);
+        await admit(manager, pusher, "world.room#1#1");
+        const space = (manager as unknown as { spaces: Map<string, Space> }).spaces.get("world.room#1#1");
+        if (!space) throw new Error("space not created");
+        (space as unknown as { users: Map<SpacesWatcher, Map<string, SpaceUser>> }).users.set(
+            pusher,
+            new Map([["employee", SpaceUser.fromPartial({ spaceUserId: "employee", uuid: "e", tags: [EMPLOYEE] })]]),
+        );
+        (space as unknown as { usersToNotify: Map<SpacesWatcher, Map<string, SpaceUser>> }).usersToNotify.set(
+            pusher,
+            new Map([["watcher", SpaceUser.fromPartial({ spaceUserId: "watcher", uuid: "w", tags: [] })]]),
+        );
+        const disconnect = {
+            spaceName: "world.room#1#1",
+            senderUserId: "watcher",
+            receiverUserId: "employee",
+            spaceEvent: {
+                event: { $case: "webRtcDisconnectMessage" as const, webRtcDisconnectMessage: { userId: "watcher" } },
+            },
+        };
+        expect(() => space.dispatchPrivateEvent(disconnect)).toThrow("Sender watcher not found");
+        const write = (pusher as unknown as { write: ReturnType<typeof vi.fn> }).write;
+        write.mockClear();
+        space.dispatchPrivateEvent(disconnect, true);
+        expect(write).toHaveBeenCalledOnce();
     });
 
     it("re-checks earlier participants when someone joins, e.g. after the owning room was loaded", async () => {
@@ -645,5 +696,42 @@ describe("cutting the media of a revoked user (OPS-485)", () => {
         await expect(service.removeParticipant("world.board", "former")).resolves.toBeUndefined();
         removeParticipant.mockRejectedValueOnce(new Error("unavailable"));
         await expect(service.removeParticipant("world.board", "former")).rejects.toThrow("unavailable");
+    });
+
+    it("tells every P2P peer to close its connection with the revoked user, in either direction", async () => {
+        const dispatchPrivateEvent = vi.fn();
+        const space = { getSpaceName: () => "world.room#1#1", dispatchPrivateEvent } as unknown as ICommunicationSpace;
+        const user = (id: string) => SpaceUser.fromPartial({ spaceUserId: id, uuid: id });
+        const everyone = new Map([
+            ["former", user("former")],
+            ["a", user("a")],
+            ["b", user("b")],
+        ]);
+        const strategy = new WebRTCCommunicationStrategy(space, everyone, everyone);
+        await strategy.initialize(everyone, everyone);
+        dispatchPrivateEvent.mockClear();
+
+        strategy.revokeUser(user("former"));
+        const calls = dispatchPrivateEvent.mock.calls as [unknown, boolean | undefined][];
+        const disconnects = calls.map(([event, serverRevocation]) => ({
+            sender: (event as { senderUserId: string }).senderUserId,
+            receiver: (event as { receiverUserId: string }).receiverUserId,
+            kind: (event as { spaceEvent: { event: { $case: string } } }).spaceEvent.event.$case,
+            serverRevocation,
+        }));
+        expect(disconnects).toEqual(
+            expect.arrayContaining([
+                { sender: "former", receiver: "a", kind: "webRtcDisconnectMessage", serverRevocation: true },
+                { sender: "former", receiver: "b", kind: "webRtcDisconnectMessage", serverRevocation: true },
+            ]),
+        );
+        expect(disconnects.every((entry) => entry.sender === "former")).toBe(true);
+        const has = (a: string, b: string) =>
+            (strategy as unknown as { hasExistingConnection(a: string, b: string): boolean }).hasExistingConnection(
+                a,
+                b,
+            );
+        expect(has("former", "a") || has("a", "former") || has("former", "b") || has("b", "former")).toBe(false);
+        expect(has("a", "b") || has("b", "a")).toBe(true);
     });
 });
