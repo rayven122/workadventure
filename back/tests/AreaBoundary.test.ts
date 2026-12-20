@@ -541,6 +541,54 @@ describe("space admission with the area boundary", () => {
         expect(handleUserRevoked.mock.calls[0][0]).toMatchObject({ spaceUserId: "former" });
     });
 
+    it("sends and accepts live captions only for members the boundary admits right now", async () => {
+        vi.stubEnv("RAYVEN_AREA_BOUNDARY_ENFORCED", "true");
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        vi.spyOn(console, "log").mockImplementation(() => undefined);
+        const position = { x: 500, y: 700 };
+        const member = (uuid: string) => ({ getPosition: () => position, uuid, isLogged: true, disconnected: false });
+        const group = { spaceName: "room#1#1", getRoomUrl: () => roomUrl, getUsers: () => [member("e"), member("i")] };
+        const { manager, pusher } = setup([employeeWing], new Map([["room#1#1", group]]));
+        await admit(manager, pusher, "world.room#1#1");
+        const space = (manager as unknown as { spaces: Map<string, Space> }).spaces.get("world.room#1#1");
+        if (!space) throw new Error("space not created");
+        const users = new Map<string, SpaceUser>([
+            ["employee", SpaceUser.fromPartial({ spaceUserId: "employee", uuid: "e", tags: [EMPLOYEE] })],
+            ["intern", SpaceUser.fromPartial({ spaceUserId: "intern", uuid: "i", tags: [] })],
+        ]);
+        (space as unknown as { users: Map<SpacesWatcher, Map<string, SpaceUser>> }).users.set(pusher, users);
+        const captions = (
+            space as unknown as {
+                liveCaptions: {
+                    space: { verifiedMembers(): readonly string[]; participants(): { spaceUserId: string }[] };
+                };
+            }
+        ).liveCaptions.space;
+        expect(captions.verifiedMembers()).toEqual(["employee", "intern"]);
+        // The bubble now stands inside the wing: the intern neither sends nor receives captions, even before a revoke.
+        position.y = 300;
+        expect(captions.verifiedMembers()).toEqual(["employee"]);
+        expect(captions.participants().map((member) => member.spaceUserId)).toEqual(["employee"]);
+    });
+
+    it("records caption versions only for the members a resync admits", async () => {
+        vi.stubEnv("RAYVEN_AREA_BOUNDARY_ENFORCED", "true");
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        vi.spyOn(console, "log").mockImplementation(() => undefined);
+        vi.spyOn(console, "info").mockImplementation(() => undefined);
+        const { manager, pusher } = setup([employeeWing, meetingArea("board", 100, 100)]);
+        const name = `world.${slugifyJitsiRoomName("board", roomUrl).trim()}`;
+        await admit(manager, pusher, name);
+        const space = (manager as unknown as { spaces: Map<string, Space> }).spaces.get(name);
+        if (!space) throw new Error("space not created");
+        space.syncUsersFromPusher(pusher, [
+            SpaceUser.fromPartial({ spaceUserId: "intern", uuid: "i", tags: [], liveCaptionVersion: 1 }),
+            SpaceUser.fromPartial({ spaceUserId: "employee", uuid: "e", tags: [EMPLOYEE], liveCaptionVersion: 1 }),
+        ]);
+        const versions = (space as unknown as { liveCaptionVersions: Map<string, number> }).liveCaptionVersions;
+        expect([...versions.keys()]).toEqual(["employee"]);
+    });
+
     it("re-checks earlier participants when someone joins, e.g. after the owning room was loaded", async () => {
         vi.stubEnv("RAYVEN_AREA_BOUNDARY_ENFORCED", "true");
         vi.spyOn(console, "error").mockImplementation(() => undefined);

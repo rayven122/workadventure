@@ -378,15 +378,18 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         this.liveCaptions = new LiveCaptionController(
             {
                 target: () => recordingTarget(),
+                // OPS-485: only members the area boundary admits right now send, receive or count for captions.
                 verifiedMembers: () =>
                     this.getAllUsers()
-                        .filter((user) => this.isVerifiedMember(user.uuid))
+                        .filter((user) => this.isVerifiedMember(user.uuid) && this.admitUser(user))
                         .map((user) => user.spaceUserId),
                 participants: () =>
-                    this.getAllUsers().map((user) => ({
-                        spaceUserId: user.spaceUserId,
-                        liveCaptionVersion: this.liveCaptionVersions.get(user.spaceUserId) ?? 0,
-                    })),
+                    this.getAllUsers()
+                        .filter((user) => this.admitUser(user))
+                        .map((user) => ({
+                            spaceUserId: user.spaceUserId,
+                            liveCaptionVersion: this.liveCaptionVersions.get(user.spaceUserId) ?? 0,
+                        })),
                 send: (receiverUserId, event) =>
                     this.dispatchPrivateEvent({
                         spaceName: this.name,
