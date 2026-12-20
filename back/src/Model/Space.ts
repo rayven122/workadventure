@@ -40,6 +40,8 @@ import { JournaledAudioDriver } from "./JournaledAudioDriver";
 import { automaticMediaTemplate, automaticVideoEnabled, LiveKitService } from "./Services/LivekitService";
 import type { ProbeSubjects } from "./RecordingProbe";
 import { RecordingSkipLog, type RecordingSkipReason, type RecordingTarget } from "./RecordingSkipLog";
+import { LiveCaptionController } from "./LiveCaption/LiveCaptionController";
+import { liveCaptionDependencies } from "./LiveCaption/LiveCaptionRuntime";
 
 /** Setting codes (environment variable names or a short group name) that block automatic recording. */
 /**
@@ -111,6 +113,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     private _nbUsers = 0;
     // If there is at least one publishers, nbWatchers = nbUsers. Otherwise nbWatchers = 0
     private _nbWatchers = 0;
+    /** OPS-479: live captions for this conversation; independent of recording, nothing stored. */
+    private readonly liveCaptions: LiveCaptionController;
 
     constructor(
         name: string,
@@ -364,6 +368,24 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                   }
                 : {},
         );
+        this.liveCaptions = new LiveCaptionController(
+            {
+                target: () => recordingTarget(),
+                verifiedMembers: () =>
+                    this.getAllUsers()
+                        .filter((user) => this.isVerifiedMember(user.uuid))
+                        .map((user) => user.spaceUserId),
+                send: (receiverUserId, event) =>
+                    this.dispatchPrivateEvent({
+                        spaceName: this.name,
+                        receiverUserId,
+                        // Server-issued: the receiver is also the sender, like recording invitations.
+                        senderUserId: receiverUserId,
+                        spaceEvent: { event },
+                    }),
+            },
+            liveCaptionDependencies(),
+        );
         debug(`${name} => created`);
     }
 
@@ -400,6 +422,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                 Sentry.captureException(e);
                 console.error(e);
             });
+            this.liveCaptions.onMemberAdded(spaceUser.spaceUserId);
             debug(`${this.name} : user => added ${spaceUser.spaceUserId}`);
         } catch (e) {
             console.error("Error while adding user", e);
@@ -581,6 +604,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
             }
 
             if (user) {
+                this.liveCaptions.onMemberRemoved(user.spaceUserId);
                 this.stopRecordingIfUserCompletelyLeftSpace(user.spaceUserId).catch((error) => {
                     console.error("Error while stopping recording after user removal", error);
                     Sentry.captureException(error);
@@ -898,8 +922,28 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                 );
                 break;
             }
+            case "liveCaptionStart": {
+                this.liveCaptions.handleStart(backEvent.senderUserId);
+                break;
+            }
+            case "liveCaptionStop": {
+                this.liveCaptions.handleStop(backEvent.senderUserId, event.liveCaptionStop.captionSessionId);
+                break;
+            }
+            case "liveCaptionJoin": {
+                this.liveCaptions.handleJoin(
+                    backEvent.senderUserId,
+                    event.liveCaptionJoin.captionSessionId,
+                    event.liveCaptionJoin.joined,
+                );
+                break;
+            }
+            case "liveCaptionAudio": {
+                this.liveCaptions.handleAudio(backEvent.senderUserId, event.liveCaptionAudio);
+                break;
+            }
             default: {
-                const _exhaustiveCheck: never = event as never;
+                const _exhaustiveCheck: never = event;
             }
         }
     }
@@ -912,6 +956,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         for (const user of users) this.forgetAuthenticatedIdentity(user.spaceUserId);
         this.communicationManager.handleAutomaticIdentityChanged?.();
         this.users.set(watcher, new Map<string, SpaceUser>(users.map((user) => [user.spaceUserId, user])));
+        this.liveCaptions.onMembershipReset();
     }
 
     private assertAdmissionAllowed(): void {
@@ -1165,6 +1210,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         return this.communicationManager.getRecordingEgressId?.();
     }
     public destroy() {
+        this.liveCaptions.close();
         this.communicationManager.destroy();
         debug(`${this.name} => destroyed`);
     }

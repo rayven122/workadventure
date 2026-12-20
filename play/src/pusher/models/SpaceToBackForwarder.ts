@@ -390,9 +390,13 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
 
         // Only the back may issue recording-room credentials. Forwarding this
         // message from a participant would let them redirect another user's mic.
+        // Live captions (OPS-479) are back-issued too: a participant must not forge
+        // another user's caption or caption state.
         if (
             event.spaceEvent.event.$case === "automaticAudioInvitationMessage" ||
-            event.spaceEvent.event.$case === "automaticAudioDisconnectMessage"
+            event.spaceEvent.event.$case === "automaticAudioDisconnectMessage" ||
+            event.spaceEvent.event.$case === "liveCaptionState" ||
+            event.spaceEvent.event.$case === "liveCaptionSegment"
         ) {
             throw new Error("Server-only private event");
         }

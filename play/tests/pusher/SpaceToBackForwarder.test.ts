@@ -28,7 +28,10 @@ describe("SpaceToBackForwarder", () => {
             const forwarder = new SpaceToBackForwarder(space, eventProcessor, undefined, () => true);
             const join = forwarder.recordingCursor(first);
             expect(join).toMatchObject({ spaceName: "room", sequence: 0 });
-            const event = { $case: "syncSpaceUsersMessage" as const, syncSpaceUsersMessage: { spaceName: "room", users: [] } };
+            const event = {
+                $case: "syncSpaceUsersMessage" as const,
+                syncSpaceUsersMessage: { spaceName: "room", users: [] },
+            };
             forwarder.forwardMessageToSpaceBack(event);
             forwarder.forwardMessageToSpaceBack(event);
             await flushPromises();
@@ -38,7 +41,8 @@ describe("SpaceToBackForwarder", () => {
             expect(two).toMatchObject({ spaceName: "room", generation: one.generation, sequence: 2 });
             const receiver = new RecordingMembershipShadow();
             expect(receiver.observe("room", join)).toBe(true);
-            const decode = (n: number) => PusherToBackSpaceMessage.decode(PusherToBackSpaceMessage.encode(write1.mock.calls[n]?.[0]).finish());
+            const decode = (n: number) =>
+                PusherToBackSpaceMessage.decode(PusherToBackSpaceMessage.encode(write1.mock.calls[n]?.[0]).finish());
             expect(receiver.observe("room", decode(0).recordingMembershipCursor)).toBe(true);
             expect(receiver.observe("room", decode(1).recordingMembershipCursor)).toBe(true);
             const missing = new RecordingMembershipShadow();
@@ -60,8 +64,12 @@ describe("SpaceToBackForwarder", () => {
         const space = { name: "room", spaceStreamToBackPromise: Promise.resolve(connection) } as unknown as Space;
         const forwarder = new SpaceToBackForwarder(space, eventProcessor, undefined, () => true);
         let resolve!: () => void;
-        const pending = new Promise<void>((done) => { resolve = done; });
-        const tracked = (forwarder as unknown as { trackMembership(p: Promise<void>): Promise<void> }).trackMembership(pending);
+        const pending = new Promise<void>((done) => {
+            resolve = done;
+        });
+        const tracked = (forwarder as unknown as { trackMembership(p: Promise<void>): Promise<void> }).trackMembership(
+            pending,
+        );
         const barrier = forwarder.forwardShadowBarrier({ spaceName: "room", barrierId: "id" });
         await flushPromises();
         expect(write).not.toHaveBeenCalled();
@@ -75,7 +83,11 @@ describe("SpaceToBackForwarder", () => {
         const connection = mock<BackSpaceConnection>({ write, closed: false });
         const space = { name: "room", spaceStreamToBackPromise: Promise.resolve(connection) } as unknown as Space;
         const forwarder = new SpaceToBackForwarder(space, eventProcessor, undefined, () => true);
-        await expect((forwarder as unknown as { trackMembership(p: Promise<void>): Promise<void> }).trackMembership(Promise.reject(new Error("timeout")))).rejects.toThrow();
+        await expect(
+            (forwarder as unknown as { trackMembership(p: Promise<void>): Promise<void> }).trackMembership(
+                Promise.reject(new Error("timeout")),
+            ),
+        ).rejects.toThrow();
         await forwarder.forwardShadowBarrier({ spaceName: "room", barrierId: "id" });
         await flushPromises();
         expect(write).not.toHaveBeenCalled();
@@ -84,14 +96,97 @@ describe("SpaceToBackForwarder", () => {
         const space = mock<Space>({ users: new Map() });
         const forwarder = new SpaceToBackForwarder(space, eventProcessor);
         const sender = mock<SocketData>({ spaceUserId: "attacker" });
-        expect(() => forwarder.sendPrivateEvent({ spaceName: "room", receiverUserId: "victim", spaceEvent: {
-            event: { $case: "automaticAudioInvitationMessage", automaticAudioInvitationMessage: {
-                recordingId: "id", serverUrl: "wss://attacker.invalid", token: "token", iceServers: [],
-            } },
-        } }, sender)).toThrow("Server-only private event");
-        expect(() => forwarder.sendPrivateEvent({ spaceName: "room", receiverUserId: "victim", spaceEvent: {
-            event: { $case: "automaticAudioDisconnectMessage", automaticAudioDisconnectMessage: { recordingId: "id" } },
-        } }, sender)).toThrow("Server-only private event");
+        expect(() =>
+            forwarder.sendPrivateEvent(
+                {
+                    spaceName: "room",
+                    receiverUserId: "victim",
+                    spaceEvent: {
+                        event: {
+                            $case: "automaticAudioInvitationMessage",
+                            automaticAudioInvitationMessage: {
+                                recordingId: "id",
+                                serverUrl: "wss://attacker.invalid",
+                                token: "token",
+                                iceServers: [],
+                            },
+                        },
+                    },
+                },
+                sender,
+            ),
+        ).toThrow("Server-only private event");
+        expect(() =>
+            forwarder.sendPrivateEvent(
+                {
+                    spaceName: "room",
+                    receiverUserId: "victim",
+                    spaceEvent: {
+                        event: {
+                            $case: "automaticAudioDisconnectMessage",
+                            automaticAudioDisconnectMessage: { recordingId: "id" },
+                        },
+                    },
+                },
+                sender,
+            ),
+        ).toThrow("Server-only private event");
+    });
+    it("rejects client-supplied live caption state and segments (OPS-479)", () => {
+        const space = mock<Space>({ users: new Map() });
+        const forwarder = new SpaceToBackForwarder(space, eventProcessor);
+        const sender = mock<SocketData>({ spaceUserId: "attacker" });
+        expect(() =>
+            forwarder.sendPrivateEvent(
+                {
+                    spaceName: "room",
+                    receiverUserId: "victim",
+                    spaceEvent: {
+                        event: {
+                            $case: "liveCaptionState",
+                            liveCaptionState: {
+                                captionSessionId: "s",
+                                state: 4,
+                                reasonCode: "stopped",
+                                startedBySpaceUserId: "attacker",
+                                joined: false,
+                                expiresAtMs: 0,
+                                stateRevision: 99,
+                                shedCount: 0,
+                            },
+                        },
+                    },
+                },
+                sender,
+            ),
+        ).toThrow("Server-only private event");
+        expect(() =>
+            forwarder.sendPrivateEvent(
+                {
+                    spaceName: "room",
+                    receiverUserId: "victim",
+                    spaceEvent: {
+                        event: {
+                            $case: "liveCaptionSegment",
+                            liveCaptionSegment: {
+                                captionSessionId: "s",
+                                segmentId: "x",
+                                revision: 9,
+                                isFinal: true,
+                                speakerSpaceUserId: "someone-else",
+                                sourceLanguage: "en",
+                                sourceText: "synthetic",
+                                targetLanguage: "ja",
+                                translatedText: "",
+                                translationStatus: 1,
+                                spokenAtMs: 0,
+                            },
+                        },
+                    },
+                },
+                sender,
+            ),
+        ).toThrow("Server-only private event");
     });
     describe("registerUser", () => {
         it("should throw an error if the user is already added", async () => {
@@ -125,7 +220,7 @@ describe("SpaceToBackForwarder", () => {
             const spaceForwarder = new SpaceToBackForwarder(mockSpace, eventProcessor);
 
             await expect(
-                async () => await spaceForwarder.registerUser(mockSocket, FilterType.ALL_USERS)
+                async () => await spaceForwarder.registerUser(mockSocket, FilterType.ALL_USERS),
             ).rejects.toThrow();
         });
 
@@ -142,7 +237,7 @@ describe("SpaceToBackForwarder", () => {
             const spaceForwarder = new SpaceToBackForwarder(mockSpace, eventProcessor);
 
             await expect(
-                async () => await spaceForwarder.registerUser(mockSocket, FilterType.ALL_USERS)
+                async () => await spaceForwarder.registerUser(mockSocket, FilterType.ALL_USERS),
             ).rejects.toThrow();
         });
 
@@ -387,7 +482,7 @@ describe("SpaceToBackForwarder", () => {
                         updateSpaceUserMessage: { spaceName: "test", user: spaceUser, updateMask: ["name"] },
                     },
                 },
-                expect.any(Function)
+                expect.any(Function),
             );
             expect(mockWriteFunction).toHaveBeenCalledOnce();
         });
@@ -703,7 +798,7 @@ describe("SpaceToBackForwarder", () => {
                         },
                     },
                 },
-                expect.any(Function)
+                expect.any(Function),
             );
             expect(mockWriteFunction).toHaveBeenCalledOnce();
         });
@@ -743,7 +838,7 @@ describe("SpaceToBackForwarder", () => {
                             "metadata-1": "value-1",
                         }),
                     },
-                })
+                }),
             ).toThrow();
         });
 
@@ -791,7 +886,7 @@ describe("SpaceToBackForwarder", () => {
                 {
                     spaceName: "test",
                     messageCase: "updateSpaceMetadataPusherToBackMessage",
-                }
+                },
             );
 
             consoleWarnSpy.mockRestore();
@@ -844,7 +939,7 @@ describe("SpaceToBackForwarder", () => {
                         syncSpaceUsersMessage: { spaceName: "test", users: [spaceUser] },
                     },
                 },
-                expect.any(Function)
+                expect.any(Function),
             );
             expect(mockWriteFunction).toHaveBeenCalledOnce();
         });
