@@ -9,6 +9,8 @@ export interface ICommunicationManager {
     getRecordingState(): ManagedRecordingState;
     handleUserAdded(user: SpaceUser): Promise<void>;
     handleUserDeleted(user: SpaceUser): Promise<void>;
+    /** OPS-485: the area boundary revoked this user; cut their media server-side as well. */
+    handleUserRevoked?(user: SpaceUser): void;
     handleUserUpdated(user: SpaceUser): Promise<void>;
     handleStartRecording(user: SpaceUser): Promise<void>;
     handleStopRecording(user: SpaceUser): Promise<void>;

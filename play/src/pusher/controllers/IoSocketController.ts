@@ -29,6 +29,7 @@ import { videoQualityAnalyticsQueue } from "../services/VideoQualityAnalyticsQue
 import { PusherRoomSocketController } from "../services/PusherRoomSocketController";
 import { AdminWebSocketBackpressureWriter } from "../services/AdminWebSocketBackpressureWriter";
 import { recordingProbeAccess } from "../services/RecordingProbeAccess";
+import { employeeRoleFromEnv, withTrustedRoleTags } from "../services/EmployeeRole";
 import type { PusherWebSocket } from "../services/PusherWebSocket";
 
 type PendingAnswerMessage = Omit<AnswerMessage, "answer"> & { answer?: AnswerMessage["answer"] };
@@ -416,7 +417,16 @@ export class IoSocketController {
                             }
                             throw err;
                         }
-                        memberTags = userData.tags;
+                        // OPS-485: the employee role comes only from the verified login email or a listed
+                        // service subject of the signed token, never the token's tags.
+                        memberTags = withTrustedRoleTags(
+                            userData.tags,
+                            {
+                                authenticatedEmail: tokenData?.authenticatedEmail,
+                                authenticatedSubject: tokenData?.authenticatedSubject,
+                            },
+                            employeeRoleFromEnv(),
+                        );
                         memberVisitCardUrl = userData.visitCardUrl;
                         characterTextures = userData.characterTextures;
                         companionTexture = userData.companionTexture ?? undefined;

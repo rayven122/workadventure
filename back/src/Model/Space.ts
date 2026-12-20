@@ -136,6 +136,8 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         resolveRecordingSchedule?: () => Promise<RecordingSchedule | undefined>,
         mapUnavailable = false,
         probe: () => ProbeSubjects | false | undefined = () => undefined,
+        /** OPS-485: false for a user the back must keep out of this space (restricted-area boundary). */
+        private readonly admitUser: (spaceUser: SpaceUser) => boolean = () => true,
     ) {
         this.name = name;
         this.users = new Map<SpacesWatcher, Map<SpaceUser["spaceUserId"], SpaceUser>>();
@@ -376,15 +378,18 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         this.liveCaptions = new LiveCaptionController(
             {
                 target: () => recordingTarget(),
+                // OPS-485: only members the area boundary admits right now send, receive or count for captions.
                 verifiedMembers: () =>
                     this.getAllUsers()
-                        .filter((user) => this.isVerifiedMember(user.uuid))
+                        .filter((user) => this.isVerifiedMember(user.uuid) && this.admitUser(user))
                         .map((user) => user.spaceUserId),
                 participants: () =>
-                    this.getAllUsers().map((user) => ({
-                        spaceUserId: user.spaceUserId,
-                        liveCaptionVersion: this.liveCaptionVersions.get(user.spaceUserId) ?? 0,
-                    })),
+                    this.getAllUsers()
+                        .filter((user) => this.admitUser(user))
+                        .map((user) => ({
+                            spaceUserId: user.spaceUserId,
+                            liveCaptionVersion: this.liveCaptionVersions.get(user.spaceUserId) ?? 0,
+                        })),
                 send: (receiverUserId, event) =>
                     this.dispatchPrivateEvent({
                         spaceName: this.name,
@@ -400,8 +405,14 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     }
 
     public addUser(sourceWatcher: SpacesWatcher, spaceUser: SpaceUser): void {
+        if (!this.admitUser(spaceUser)) {
+            console.info("area_boundary_space_denied");
+            throw new Error("Space admission denied by the area boundary");
+        }
         this.audioMembershipRevision++;
         this.assertAdmissionAllowed();
+        // OPS-485: whoever got in while the boundary could not judge them (room not loaded yet) is re-checked.
+        this.revokeUnadmittedUsers();
         try {
             const usersList = this.usersList(sourceWatcher);
             usersList.set(spaceUser.spaceUserId, spaceUser);
@@ -758,7 +769,43 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         debug(`${this.name} => watcher removed ${watcher.id}`);
     }
 
+    /**
+     * OPS-485: drop every participant the area boundary no longer admits, for instance when a bubble moved into
+     * a restricted zone or the room of a meeting-room area was loaded after someone joined. Returns how many.
+     */
+    public revokeUnadmittedUsers(): number {
+        const revokedIds = new Set<string>();
+        // Cut the media first, while the user is still a member: the remaining peers are told who to drop by a
+        // private event whose sender must still be found in this space.
+        for (const users of [...this.users.values(), ...this.usersToNotify.values()]) {
+            for (const user of users.values()) {
+                if (revokedIds.has(user.spaceUserId) || this.admitUser(user)) continue;
+                revokedIds.add(user.spaceUserId);
+                this.communicationManager.handleUserRevoked?.(user);
+            }
+        }
+        // Then clear the notification registry (removeUser alone would not) and the membership.
+        for (const [watcher, users] of this.usersToNotify) {
+            for (const user of [...users.values()]) {
+                if (revokedIds.has(user.spaceUserId)) this.deleteUserToNotify(watcher, user);
+            }
+        }
+        for (const [watcher, users] of this.users) {
+            for (const user of [...users.values()]) {
+                if (!revokedIds.has(user.spaceUserId)) continue;
+                this.removeUser(watcher, user.spaceUserId);
+            }
+        }
+        const revoked = revokedIds.size;
+        if (revoked > 0) console.info(`area_boundary_space_revoked count=${revoked}`);
+        return revoked;
+    }
+
     public addUserToNotify(sourceWatcher: SpacesWatcher, spaceUser: SpaceUser) {
+        if (!this.admitUser(spaceUser)) {
+            console.info("area_boundary_space_denied");
+            return;
+        }
         const usersList = this.usersListToNotify(sourceWatcher);
         usersList.set(spaceUser.spaceUserId, spaceUser);
 
@@ -860,8 +907,16 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         });
     }
 
-    public dispatchPrivateEvent(privateEvent: PrivateEvent) {
-        const sender = this.getAllUsers().find((user) => user.spaceUserId === privateEvent.senderUserId);
+    /**
+     * @param serverRevocation OPS-485: set only by the server when it cuts a revoked user's media. The revoked user
+     * may be watch-only (in usersToNotify), so they are also looked up there; a client can never set this.
+     */
+    public dispatchPrivateEvent(privateEvent: PrivateEvent, serverRevocation = false) {
+        const sender =
+            this.getAllUsers().find((user) => user.spaceUserId === privateEvent.senderUserId) ??
+            (serverRevocation
+                ? this.getUsersToNotify().find((user) => user.spaceUserId === privateEvent.senderUserId)
+                : undefined);
         if (!sender) {
             // If the sender is the receiver, it means the message is sent from the server itself.
             // This is a special case, where (if the receiver is gone), we don't want to throw an error.
@@ -971,8 +1026,10 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         for (const user of users) this.forgetAuthenticatedIdentity(user.spaceUserId);
         this.communicationManager.handleAutomaticIdentityChanged?.();
         for (const userId of this.users.get(watcher)?.keys() ?? []) this.liveCaptionVersions.delete(userId);
-        this.users.set(watcher, new Map<string, SpaceUser>(users.map((user) => [user.spaceUserId, user])));
-        for (const user of users) this.liveCaptionVersions.set(user.spaceUserId, user.liveCaptionVersion ?? 0);
+        // OPS-485: a resync must not readmit a user the boundary keeps out, nor record their caption version.
+        const admitted = users.filter((user) => this.admitUser(user));
+        this.users.set(watcher, new Map<string, SpaceUser>(admitted.map((user) => [user.spaceUserId, user])));
+        for (const user of admitted) this.liveCaptionVersions.set(user.spaceUserId, user.liveCaptionVersion ?? 0);
         this.liveCaptions.onMembershipReset();
     }
 

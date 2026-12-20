@@ -239,6 +239,19 @@ export class LiveKitService {
         });
     }
 
+    /** OPS-485: removes one participant from a room; a participant already gone is not an error. */
+    async removeParticipant(roomName: string, spaceUserId: string): Promise<void> {
+        try {
+            await this.roomServiceClient.removeParticipant(
+                getLivekitRoomName(roomName),
+                this.getParticipantIdentity(spaceUserId),
+            );
+        } catch (error) {
+            if (error instanceof Error && /not.?found/i.test(error.message)) return;
+            throw error;
+        }
+    }
+
     async deleteRoom(roomName: string): Promise<void> {
         try {
             await this.roomServiceClient.deleteRoom(getLivekitRoomName(roomName));

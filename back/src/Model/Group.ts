@@ -39,6 +39,8 @@ export class Group implements Movable, CustomJsonReplacerInterface {
         private connectCallback: ConnectCallback,
         private disconnectCallback: DisconnectCallback,
         private positionNotifier: PositionNotifier,
+        /** Whether a nearby user may join this group (OPS-485: restricted-area boundary). */
+        private readonly canJoin: (user: User, group: Group) => boolean = () => true,
     ) {
         this.roomId = roomId;
         this.users = new Set<User>();
@@ -61,6 +63,11 @@ export class Group implements Movable, CustomJsonReplacerInterface {
 
     getUsers(): User[] {
         return Array.from(this.users.values());
+    }
+
+    /** The URL of the room this bubble belongs to (OPS-485: its boundary zones). */
+    public getRoomUrl(): string {
+        return this.roomId;
     }
 
     getId(): number {
@@ -146,6 +153,7 @@ export class Group implements Movable, CustomJsonReplacerInterface {
         for (const user of this.positionNotifier.getAllUsersInSquareAroundZone(this.currentZone)) {
             //  Todo: Merge two groups with a leader
             if (user.silent || user.group || this.isFull()) return; //we ignore users that are already in a group.
+            if (!this.canJoin(user, this)) continue;
             const distance = GameRoom.computeDistanceBetweenPositions(user.getPosition(), this.getPosition());
             if (distance < this.groupRadius) {
                 this.join(user);

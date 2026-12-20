@@ -153,6 +153,21 @@ export class LivekitCommunicationStrategy implements IRecordableStrategy {
         });
     }
 
+    /**
+     * OPS-485: removing the space entry only asks the client to disconnect. A revoked user is removed from the
+     * LiveKit room by the server, so a client that ignores the request cannot keep its media session.
+     */
+    revokeUser(user: SpaceUser): void {
+        this.queueUserOperation(user.spaceUserId, async () => {
+            this.streamingUsers.delete(user.spaceUserId);
+            this.receivingUsers.delete(user.spaceUserId);
+            await this.livekitService.removeParticipant(this.space.getSpaceName(), user.spaceUserId);
+        }).catch((error) => {
+            console.error("area_boundary_media_revoke_failed", error);
+            Sentry.captureException(error);
+        });
+    }
+
     updateUser(user: SpaceUser): void {}
 
     async initialize(
