@@ -1,5 +1,8 @@
 import type { AreaData } from "@workadventure/map-editor";
 import { RestrictedRightsPropertyData } from "@workadventure/map-editor";
+import { slugifyJitsiRoomName } from "@workadventure/shared-utils/src/Jitsi/slugify";
+import type { TrustedWorkAdventureArea } from "./WorkAdventureSchedule";
+import { isTheLivekitAreaForSpace } from "./WorkAdventureSchedule";
 
 /**
  * Server-side enforcement of WAM areas restricted by tags (OPS-485, docs/agent/intern-boundary.md).
@@ -97,4 +100,19 @@ export function canShareProximity(zones: readonly RestrictedZone[], a: BoundaryM
 /** A meeting-room area that overlaps a zone the user cannot enter is closed to that user. */
 export function canUseArea(zones: readonly RestrictedZone[], area: Rect, userTags: readonly string[]): boolean {
     return zones.every((zone) => !rectsOverlap(area, zone.rect) || canEnterZone(zone, userTags));
+}
+
+/**
+ * OPS-529: whether this area's LiveKit meeting room is this space, as the browser names it. The front keeps a
+ * non-blank room name untrimmed (AreasPropertiesListener.handleLivekitRoomPropertyOnEnter) while the shared
+ * matcher trims it, so a name with leading or trailing spaces would slip past the boundary. Either form counts.
+ */
+export function isMeetingRoomAreaForSpace(area: TrustedWorkAdventureArea, roomUrl: string, spaceName: string): boolean {
+    if (isTheLivekitAreaForSpace(area, roomUrl, spaceName)) return true;
+    return area.properties.some((property) => {
+        if (property.type !== "livekitRoomProperty") return false;
+        const roomName = property.roomName ?? "";
+        const roomId = roomName.trim().length === 0 ? property.id : roomName;
+        return roomId !== undefined && slugifyJitsiRoomName(roomId, roomUrl).trim() === spaceName;
+    });
 }

@@ -72,7 +72,7 @@ import type { UserSocket } from "../Model/User";
 import { User } from "../Model/User";
 import { proximityGroupSpaceName } from "../Model/ProximitySpaceName";
 import { findMeetingRoomArea, isVerifiedMeetingRoomMember } from "../Model/MeetingRoomArea";
-import { canStandAt, canUseArea } from "../Model/AreaBoundary";
+import { canStandAt, canUseArea, isMeetingRoomAreaForSpace } from "../Model/AreaBoundary";
 import { ProtobufUtils } from "../Model/Websocket/ProtobufUtils";
 import { Group } from "../Model/Group";
 import { GROUP_RADIUS, MINIMUM_DISTANCE } from "../Enum/EnvironmentVariable";
@@ -82,7 +82,6 @@ import type { Zone, ZonePosition } from "../Model/Zone";
 import type { Admin } from "../Model/Admin";
 import { Space } from "../Model/Space";
 import {
-    isTheLivekitAreaForSpace,
     resolveScheduledWorkAdventureRoom,
     type TrustedWorkAdventureArea,
     workAdventureScheduleKey,
@@ -1550,7 +1549,7 @@ export class SocketManager {
             if (zones.length === 0) continue;
             for (const area of room.getWam()?.areas ?? []) {
                 if (
-                    isTheLivekitAreaForSpace(area, room.roomUrl, localSpaceName) &&
+                    isMeetingRoomAreaForSpace(area, room.roomUrl, localSpaceName) &&
                     !canUseArea(zones, area, spaceUser.tags)
                 ) {
                     return false;
