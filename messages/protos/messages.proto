@@ -613,6 +613,8 @@ message JoinSpaceQuery{
   string spaceName = 1;
   FilterType filterType = 2;
   repeated string propertiesToSync = 3;
+  /** Live captions this client can display (0: none, e.g. an older tab). docs/agent/live-caption.md */
+  optional uint32 liveCaptionVersion = 4;
 }
 
 message LeaveSpaceQuery{
@@ -1356,6 +1358,8 @@ enum LiveCaptionState {
   LIVE_CAPTION_STATE_PAUSED = 3;
   LIVE_CAPTION_STATE_STOPPED = 4;
   LIVE_CAPTION_STATE_FAILED = 5;
+  /** No session. reasonCode "available" means this receiver may start; anything else says why not. */
+  LIVE_CAPTION_STATE_IDLE = 6;
 }
 
 message LiveCaptionStateMessage {
@@ -1870,6 +1874,8 @@ message SpaceUser{
   google.protobuf.StringValue chatID = 17; // used
   bool showVoiceIndicator = 18;
   bool attendeesState = 19;
+  /** Stamped by the pusher from this connection's JoinSpaceQuery; never updated afterwards. */
+  optional uint32 liveCaptionVersion = 20;
 }
 
 /*message PartialSpaceUser{

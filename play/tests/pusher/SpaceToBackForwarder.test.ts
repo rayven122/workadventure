@@ -299,6 +299,8 @@ describe("SpaceToBackForwarder", () => {
                             spaceUserId: "foo_1",
                             name: "foo_1",
                             color: "#f87ed1",
+                            // OPS-479: nothing declared -> stamped as an older tab (0).
+                            liveCaptionVersion: 0,
                         }),
                         lowercaseName: "foo_1",
                     },

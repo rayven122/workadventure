@@ -1,4 +1,4 @@
-import { LiveCaptionState, LiveCaptionTranslationStatus } from "@workadventure/messages";
+import { LiveCaptionState, LiveCaptionTranslationStatus, type LiveCaptionStateMessage } from "@workadventure/messages";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LiveCaptionCapacity } from "../src/Model/LiveCaption/LiveCaptionCapacity";
 import {
@@ -46,6 +46,10 @@ class FakeGateway implements LiveCaptionGateway {
 
 class FakeSpace implements LiveCaptionSpacePort {
     members = new Set<string>();
+    /** In the conversation but not verified (e.g. not logged in). */
+    unverified = new Set<string>();
+    /** Declared caption version per participant; 1 unless set (0 = older tab). */
+    versions = new Map<string, number>();
     sent: { to: string; event: LiveCaptionEvent }[] = [];
     constructor(public kind: RecordingTarget | undefined = "meeting_room") {}
     target() {
@@ -54,6 +58,12 @@ class FakeSpace implements LiveCaptionSpacePort {
     verifiedMembers() {
         return [...this.members];
     }
+    participants() {
+        return [...this.members, ...this.unverified].map((spaceUserId) => ({
+            spaceUserId,
+            liveCaptionVersion: this.versions.get(spaceUserId) ?? 1,
+        }));
+    }
     send(to: string, event: LiveCaptionEvent) {
         this.sent.push({ to, event });
     }
@@ -61,7 +71,20 @@ class FakeSpace implements LiveCaptionSpacePort {
         return this.sent
             .filter((s) => (to === undefined || s.to === to) && s.event.$case === "liveCaptionState")
             .map((s) => (s.event.$case === "liveCaptionState" ? s.event.liveCaptionState : undefined))
-            .filter((s) => s !== undefined);
+            .filter(
+                (s): s is LiveCaptionStateMessage =>
+                    s !== undefined && s.state !== LiveCaptionState.LIVE_CAPTION_STATE_IDLE,
+            );
+    }
+    /** Availability notices (IDLE) only. */
+    idle(to?: string) {
+        return this.sent
+            .filter((s) => (to === undefined || s.to === to) && s.event.$case === "liveCaptionState")
+            .map((s) => (s.event.$case === "liveCaptionState" ? s.event.liveCaptionState : undefined))
+            .filter(
+                (s): s is LiveCaptionStateMessage =>
+                    s !== undefined && s.state === LiveCaptionState.LIVE_CAPTION_STATE_IDLE,
+            );
     }
     segments(to?: string) {
         return this.sent
@@ -582,5 +605,140 @@ describe("LiveCaptionController", () => {
         t.controller.close();
         expect(t.space.sent.length).toBe(sent);
         expect(capacity.tryOpenSession()).toBe(true);
+    });
+});
+
+describe("LiveCaptionController with older tabs (clients that cannot show captions)", () => {
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    });
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    const toOldTab = (t: ReturnType<typeof setup>) => t.space.sent.filter((s) => s.to === "old");
+
+    it("refuses to start while an older tab is in the conversation and sends it nothing", () => {
+        const t = setup();
+        t.space.unverified.add("old");
+        t.space.versions.set("old", 0);
+        t.controller.handleStart("a");
+        expect(t.controller.getSessionId()).toBeUndefined();
+        expect(t.space.states("a").at(-1)).toMatchObject({
+            state: LiveCaptionState.LIVE_CAPTION_STATE_FAILED,
+            reasonCode: "unsupported_client",
+        });
+        expect(t.space.sent.every((s) => s.to === "a")).toBe(true);
+    });
+
+    it("stops when an older tab joins mid-session, drops late results, and never sends to it", async () => {
+        const t = setup();
+        const id = startAndJoin(t);
+        t.controller.handleAudio("a", audio(id));
+        t.space.members.add("old");
+        t.space.versions.set("old", 0);
+        t.controller.onMemberAdded("old");
+        expect(t.controller.getSessionId()).toBeUndefined();
+        for (const m of ["a", "b", "c"])
+            expect(t.space.states(m).at(-1)).toMatchObject({
+                state: LiveCaptionState.LIVE_CAPTION_STATE_STOPPED,
+                reasonCode: "unsupported_client",
+            });
+        t.gateway.transcriptions[0]?.resolve({ ok: true, value: { text: SPOKEN, language: "en" } });
+        await flush();
+        expect(t.space.segments()).toHaveLength(0);
+        expect(toOldTab(t)).toHaveLength(0);
+        // The others learn why they cannot start again.
+        expect(t.space.idle("b").at(-1)).toMatchObject({ captionSessionId: "", reasonCode: "unsupported_client" });
+    });
+
+    it("keeps going when someone reconnects with a supported tab, and stops when they reconnect with an older one", () => {
+        const t = setup();
+        startAndJoin(t);
+        // Reconnection = the old connection leaves, a new spaceUserId joins.
+        t.space.members.delete("b");
+        t.controller.onMemberRemoved("b");
+        t.space.members.add("b2");
+        t.controller.onMemberAdded("b2");
+        expect(t.controller.getSessionId()).toBeDefined();
+        expect(t.space.states("b2").at(-1)?.state).toBe(LiveCaptionState.LIVE_CAPTION_STATE_ACTIVE);
+        t.space.members.delete("c");
+        t.controller.onMemberRemoved("c");
+        t.space.members.add("old");
+        t.space.versions.set("old", 0);
+        t.controller.onMemberAdded("old");
+        expect(t.controller.getSessionId()).toBeUndefined();
+        expect(toOldTab(t)).toHaveLength(0);
+    });
+
+    it("stops after a resync that brings in an older tab", () => {
+        const t = setup();
+        startAndJoin(t);
+        t.space.unverified.add("old");
+        t.space.versions.set("old", 0);
+        t.controller.onMembershipReset();
+        expect(t.controller.getSessionId()).toBeUndefined();
+        expect(t.space.states("a").at(-1)?.reasonCode).toBe("unsupported_client");
+        expect(toOldTab(t)).toHaveLength(0);
+    });
+
+    it("announces availability (IDLE) only to supported tabs, only on change, with an empty session id", () => {
+        const t = setup({ members: ["a"] });
+        t.controller.onMemberAdded("a");
+        expect(t.space.idle("a").map((s) => s.reasonCode)).toEqual(["available"]);
+        t.space.unverified.add("guest");
+        t.controller.onMemberAdded("guest");
+        expect(t.space.idle("guest").map((s) => s.reasonCode)).toEqual(["not_member"]);
+        expect(t.space.idle("a")).toHaveLength(1);
+        t.space.unverified.add("old");
+        t.space.versions.set("old", 0);
+        t.controller.onMemberAdded("old");
+        expect(t.space.idle("a").at(-1)?.reasonCode).toBe("unsupported_client");
+        expect(toOldTab(t)).toHaveLength(0);
+        t.space.unverified.delete("old");
+        t.controller.onMemberRemoved("old");
+        t.controller.onMemberLeft();
+        expect(t.space.idle("a").at(-1)?.reasonCode).toBe("available");
+        const idle = t.space.idle();
+        expect(idle.every((s) => s.captionSessionId === "")).toBe(true);
+        const revisions = t.space.sent.map((s) =>
+            s.event.$case === "liveCaptionState" ? s.event.liveCaptionState.stateRevision : 0,
+        );
+        expect([...revisions].sort((x, y) => x - y)).toEqual(revisions);
+    });
+
+    it("says nothing at all while captions are disabled", () => {
+        const space = new FakeSpace();
+        space.members.add("a");
+        const controller = new LiveCaptionController(space, {
+            config: { enabled: false, missing: ["RAYVEN_LIVE_CAPTION_ENABLED"] },
+            gateway: undefined,
+            capacity: undefined,
+        });
+        controller.onMemberAdded("a");
+        controller.onMemberLeft();
+        controller.onMembershipReset();
+        expect(space.sent).toHaveLength(0);
+    });
+
+    it("announces availability again after a session ends", () => {
+        const t = setup();
+        const id = startAndJoin(t);
+        t.controller.handleStop("b", id);
+        expect(t.space.idle("c").at(-1)?.reasonCode).toBe("available");
+    });
+
+    it("tells an unverified participant that captions are on, but never sends it captions", async () => {
+        const t = setup();
+        t.space.unverified.add("guest");
+        const id = startAndJoin(t);
+        expect(t.space.states("guest").map((s) => s.state)).toEqual([
+            LiveCaptionState.LIVE_CAPTION_STATE_STARTING,
+            LiveCaptionState.LIVE_CAPTION_STATE_ACTIVE,
+        ]);
+        t.controller.handleAudio("a", audio(id));
+        t.gateway.transcriptions[0]?.resolve({ ok: true, value: { text: SPOKEN, language: "" } });
+        await flush();
+        expect(t.space.segments().map((s) => s.to)).toEqual(["a", "b", "c"]);
     });
 });
