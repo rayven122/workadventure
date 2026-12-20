@@ -76,7 +76,12 @@ const spaceManager = {
                         break;
                     }
                     case "leaveSpaceMessage": {
-                        socketManager.handleLeaveSpaceMessage(pusher, message.message.leaveSpaceMessage);
+                        // OPS-547: an in-order leave is the producer's last message of its generation
+                        // for this space (its end barrier). Anything else leaves no final cursor.
+                        const final = shadowValid
+                            ? membershipShadow.retire(message.message.leaveSpaceMessage.spaceName)
+                            : undefined;
+                        socketManager.handleLeaveSpaceMessage(pusher, message.message.leaveSpaceMessage, final);
                         break;
                     }
                     case "updateSpaceUserMessage": {

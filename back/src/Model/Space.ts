@@ -33,9 +33,12 @@ import { DedicatedAudioRoomDriver } from "./DedicatedAudioRoomDriver";
 import { automaticAudioFrontendUrl } from "./AutomaticAudioFrontendUrl";
 import { createAutomaticAudioTransfer } from "./AutomaticAudioStorage";
 import { createCloudflareTurn, type AutomaticTurnIssuer } from "./CloudflareTurn";
-import { AutomaticAudioLifecycle } from "./AutomaticAudioLifecycle";
-import { AutomaticAudioJournal, type RecordingSchedule } from "./AutomaticAudioJournal";
+import { AutomaticAudioLifecycle, type AudioParticipant } from "./AutomaticAudioLifecycle";
+import { AutomaticAudioJournal, type QuarantinedAudioProof, type RecordingSchedule } from "./AutomaticAudioJournal";
+import type { FinalAudioArtifact } from "./AutomaticAudioArtifact";
 import { RecordingMembershipHistory } from "./RecordingMembershipHistory";
+import type { RecordingShadowCursor } from "./RecordingMembershipShadow";
+import { RecordingShadowInterval } from "./RecordingShadowInterval";
 import { JournaledAudioDriver } from "./JournaledAudioDriver";
 import { automaticMediaTemplate, automaticVideoEnabled, LiveKitService } from "./Services/LivekitService";
 import type { ProbeSubjects } from "./RecordingProbe";
@@ -107,6 +110,12 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
     // This is only a local race detector, not a durable membership proof.
     private audioMembershipRevision = 0;
     private audioWatcherRevision = 0;
+    /** OPS-547: watchers (pusher connections) added so far; any addition during a recording is unproven. */
+    private audioWatcherAdditions = 0;
+    /** OPS-547: producers of the current recording's start boundary and how each of them ended. */
+    private shadowInterval: RecordingShadowInterval<SpacesWatcher> | undefined;
+    /** Candidate participant history of the current recording (diagnostic, never an ACL). */
+    private shadowHistory: RecordingMembershipHistory | undefined;
     // Number of users publishing at least one stream (camera, screen or microphone)
     private _nbPublishers = 0;
     // Number of users (number of users in this space)
@@ -216,33 +225,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                               transfer,
                               turn,
                           );
-                          let shadowHistory: RecordingMembershipHistory | undefined;
                           let journaledDriver: JournaledAudioDriver | undefined;
-                          let shadowStart:
-                              | {
-                                    revision: number;
-                                    watcherRevision: number;
-                                    watchers: SpacesWatcher[];
-                                    cursors: { generation: string; next: number }[];
-                                }
-                              | undefined;
-                          const captureShadowBoundary = async () => {
-                              const revision = this.audioMembershipRevision;
-                              const watcherRevision = this.audioWatcherRevision;
-                              const watchers = [...this.users.keys()];
-                              if (watchers.length === 0) throw new Error("membership_shadow_sources_missing");
-                              const cursors = await Promise.all(
-                                  watchers.map((watcher) => watcher.requestShadowBarrier(this.name)),
-                              );
-                              if (
-                                  revision !== this.audioMembershipRevision ||
-                                  watcherRevision !== this.audioWatcherRevision ||
-                                  watchers.length !== this.users.size ||
-                                  watchers.some((watcher) => !this.users.has(watcher))
-                              )
-                                  throw new Error("membership_shadow_topology_changed");
-                              return { revision, watcherRevision, watchers, cursors };
-                          };
                           return {
                               authenticatedSubject,
                               reportSkip: (reason: RecordingSkipReason) => skipLog.report(reason),
@@ -275,7 +258,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                                       ? (members) => {
                                             const observedAt = Math.floor(Date.now() / 1000);
                                             try {
-                                                shadowHistory?.observe(observedAt, members);
+                                                this.observeShadowMembers(members, observedAt);
                                             } catch (error) {
                                                 journaledDriver?.invalidateEvidence();
                                                 throw error;
@@ -306,52 +289,10 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                                       () => this.audioMembershipRevision,
                                       () => driver.getTransferred(),
                                       process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true"
-                                          ? async () => {
-                                                const end = await captureShadowBoundary();
-                                                if (
-                                                    !shadowStart ||
-                                                    !shadowHistory ||
-                                                    end.watcherRevision !== shadowStart.watcherRevision ||
-                                                    end.watchers.length !== shadowStart.watchers.length ||
-                                                    end.watchers.some(
-                                                        (watcher, index) =>
-                                                            watcher !== shadowStart?.watchers[index] ||
-                                                            end.cursors[index]?.generation !==
-                                                                shadowStart.cursors[index]?.generation ||
-                                                            (end.cursors[index]?.next ?? -1) <
-                                                                (shadowStart.cursors[index]?.next ?? -1) + 1,
-                                                    )
-                                                ) {
-                                                    throw new Error("membership_shadow_interval_unproven");
-                                                }
-                                                const artifact = driver.getFinalArtifact();
-                                                if (!artifact) throw new Error("membership_shadow_artifact_missing");
-                                                const intervals = shadowHistory.finish(
-                                                    artifact.startedAt,
-                                                    artifact.endedAt,
-                                                );
-                                                return {
-                                                    startedAt: artifact.startedAt,
-                                                    endedAt: artifact.endedAt,
-                                                    participants: intervals.map(({ subject, joinedAt, leftAt }) => ({
-                                                        subject,
-                                                        joinedAt,
-                                                        leftAt,
-                                                        authenticated: true as const,
-                                                    })),
-                                                };
-                                            }
+                                          ? () => this.proveShadowEnd(driver.getFinalArtifact())
                                           : undefined,
                                       process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true"
-                                          ? async (participants) => {
-                                                shadowStart = undefined;
-                                                shadowHistory = undefined;
-                                                shadowStart = await captureShadowBoundary();
-                                                shadowHistory = new RecordingMembershipHistory(
-                                                    Math.floor(Date.now() / 1000),
-                                                    participants,
-                                                );
-                                            }
+                                          ? (participants) => this.beginShadowEvidence(participants)
                                           : undefined,
                                       process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true" &&
                                           process.env.RAYVEN_AUTO_AUDIO_HISTORY_DURING_STOP === "true",
@@ -367,6 +308,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                                           resolveSchedule: async () =>
                                               probe() === undefined ? resolveRecordingSchedule?.() : undefined,
                                           allowStage: process.env.RAYVEN_AUTO_AUDIO_RECEIPT_ENABLED === "true",
+                                          onEgressStopped: () => this.markShadowEgressStopped(),
                                       },
                                   )),
                               ),
@@ -676,9 +618,105 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         return false;
     }
 
+    /** Start of a recording: the start boundary, then the history from its participants. */
+    private async beginShadowEvidence(participants: readonly AudioParticipant[]): Promise<void> {
+        this.shadowHistory = undefined;
+        await this.beginShadowInterval();
+        this.shadowHistory = new RecordingMembershipHistory(Math.floor(Date.now() / 1000), participants);
+    }
+
+    /** Every membership change, also while stopping, until the Egress stop is confirmed. Throws when unproven. */
+    private observeShadowMembers(members: readonly AudioParticipant[], observedAt: number): void {
+        this.shadowHistory?.observe(observedAt, members);
+    }
+
+    /**
+     * End of a recording, after the confirmed stop: the producers' continuity, then the history
+     * clamped to the exact file (it still rejects a change observed after the file's end).
+     */
+    private async proveShadowEnd(artifact: FinalAudioArtifact | undefined): Promise<QuarantinedAudioProof> {
+        const history = this.shadowHistory;
+        if (!history) throw new Error("membership_shadow_interval_unproven");
+        await this.proveShadowInterval();
+        if (!artifact) throw new Error("membership_shadow_artifact_missing");
+        const intervals = history.finish(artifact.startedAt, artifact.endedAt);
+        return {
+            startedAt: artifact.startedAt,
+            endedAt: artifact.endedAt,
+            participants: intervals.map(({ subject, joinedAt, leftAt }) => ({
+                subject,
+                joinedAt,
+                leftAt,
+                authenticated: true as const,
+            })),
+        };
+    }
+
+    /**
+     * Start boundary: every current watcher answers a barrier and nothing changed meanwhile.
+     * OPS-547: those watchers are the producers the end boundary must account for.
+     */
+    private async beginShadowInterval(): Promise<void> {
+        this.shadowInterval = undefined;
+        const revision = this.audioMembershipRevision;
+        const watcherRevision = this.audioWatcherRevision;
+        const additions = this.audioWatcherAdditions;
+        const watchers = [...this.users.keys()];
+        if (watchers.length === 0) throw new Error("membership_shadow_sources_missing");
+        const cursors = await Promise.all(watchers.map((watcher) => watcher.requestShadowBarrier(this.name)));
+        if (
+            revision !== this.audioMembershipRevision ||
+            watcherRevision !== this.audioWatcherRevision ||
+            watchers.length !== this.users.size ||
+            watchers.some((watcher) => !this.users.has(watcher))
+        )
+            throw new Error("membership_shadow_topology_changed");
+        const start = new Map<SpacesWatcher, RecordingShadowCursor>();
+        watchers.forEach((watcher, index) => {
+            const cursor = cursors[index];
+            if (!cursor) throw new Error("membership_shadow_topology_changed");
+            start.set(watcher, cursor);
+        });
+        this.shadowInterval = new RecordingShadowInterval(start, additions);
+    }
+
+    /**
+     * OPS-547: called once the Egress stop is confirmed. Producers added later do not concern the
+     * recording, and later changes are outside the file: the history stops here, like the journal.
+     */
+    private markShadowEgressStopped(): void {
+        this.shadowInterval?.stopped(this.audioWatcherAdditions);
+        this.shadowHistory?.seal();
+    }
+
+    /**
+     * OPS-547 end boundary, taken after the confirmed Egress stop: every start producer still
+     * connected answers a barrier now; one that left did so with an in-order leave (its final
+     * cursor), which also holds when the space itself was destroyed meanwhile.
+     */
+    private async proveShadowInterval(): Promise<void> {
+        const interval = this.shadowInterval;
+        if (!interval) throw new Error("membership_shadow_interval_unproven");
+        const live = interval.pending();
+        const settled = await Promise.allSettled(
+            live.map((watcher) =>
+                this.users.has(watcher)
+                    ? watcher.requestShadowBarrier(this.name)
+                    : Promise.reject(new Error("membership_shadow_source_left")),
+            ),
+        );
+        const answers = new Map<SpacesWatcher, RecordingShadowCursor>();
+        settled.forEach((result, index) => {
+            const watcher = live[index];
+            if (watcher && result.status === "fulfilled") answers.set(watcher, result.value);
+        });
+        interval.prove(answers);
+    }
+
     public addWatcher(watcher: SpacesWatcher) {
         this.audioMembershipRevision++;
         this.audioWatcherRevision++;
+        this.audioWatcherAdditions++;
         this.users.set(watcher, new Map<string, SpaceUser>());
         this.usersToNotify.set(watcher, new Map<string, SpaceUser>());
         debug(`Space ${this.name} => watcher added ${watcher.id}`);
@@ -707,9 +745,11 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
         });
     }
 
-    public removeWatcher(watcher: SpacesWatcher) {
+    /** finalShadowCursor: OPS-547, present only when the watcher left with an in-order leave. */
+    public removeWatcher(watcher: SpacesWatcher, finalShadowCursor?: RecordingShadowCursor) {
         this.audioMembershipRevision++;
         this.audioWatcherRevision++;
+        this.shadowInterval?.depart(watcher, finalShadowCursor);
         const spaceUsers = this.users.get(watcher);
         const spaceUsersToNotify = this.usersToNotify.get(watcher);
 

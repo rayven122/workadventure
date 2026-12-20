@@ -14,6 +14,7 @@ export class RecordingMembershipHistory {
     private lastAt: number;
     private invalid = false;
     private finished = false;
+    private sealed = false;
 
     constructor(at: number, members: readonly AudioParticipant[]) {
         this.lastAt = at;
@@ -21,6 +22,7 @@ export class RecordingMembershipHistory {
     }
 
     observe(at: number, members: readonly AudioParticipant[]): void {
+        if (this.sealed) return;
         if (this.invalid || this.finished || !Number.isSafeInteger(at) || at < this.lastAt || members.length > 50) {
             this.invalid = true;
             throw new Error("membership_history_unproven");
@@ -60,6 +62,15 @@ export class RecordingMembershipHistory {
         this.active.clear();
         for (const [id, value] of incoming) this.active.set(id, value);
         this.lastAt = at;
+    }
+
+    /**
+     * OPS-547: the stop was requested. Publishers are disconnected and nobody new is invited, so
+     * later changes are outside the recorded media; they are not recorded (their timestamps can
+     * fall after the file's end). finish() still rejects any observation after the file's end.
+     */
+    seal(): void {
+        this.sealed = true;
     }
 
     invalidate(): void {

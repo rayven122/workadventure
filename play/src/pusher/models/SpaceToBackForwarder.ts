@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type {
     FilterType,
     PusherToBackSpaceMessage,
@@ -24,8 +24,22 @@ import {
 
 const debug = Debug("space-to-back-forwarder");
 
+let evidenceGenerations = 0;
+/**
+ * OPS-547: evidence generations increase strictly within this process, in the order they are
+ * first written, so the back can refuse an old generation on a connection with constant memory.
+ * Same 36-character shape as before (fixed-width hex counter, then a random suffix).
+ */
+export function nextEvidenceGeneration(): string {
+    evidenceGenerations++;
+    return `${evidenceGenerations.toString(16).padStart(24, "0")}-${randomBytes(6).toString("hex").slice(0, 11)}`;
+}
+
 export interface SpaceToBackForwarderInterface {
-    recordingCursor?(connection: object): { spaceName: string; generation: string; sequence: number } | undefined;
+    recordingCursor?(
+        connection: object,
+        final?: boolean,
+    ): { spaceName: string; generation: string; sequence: number } | undefined;
     forwardShadowBarrier?(barrier: { spaceName: string; barrierId: string }): Promise<void>;
     registerUser(client: PusherWebSocket, filterType: FilterType, liveCaptionVersion?: number): Promise<void>;
     updateUser(spaceUser: PartialSpaceUser, updateMask: string[]): void;
@@ -42,23 +56,37 @@ export interface SpaceToBackForwarderInterface {
 
 export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
     // Shadow evidence only: a new transport gets a new generation. It is never
-    // consumed as an authorization signal until a producer end barrier exists.
+    // consumed as an authorization signal. OPS-547: the leaveSpaceMessage is this
+    // generation's producer end barrier; nothing is numbered after it.
     private evidenceConnection: object | undefined;
     private evidenceGeneration = "";
     private evidenceSequence = 0;
     private readonly pendingMembership = new Set<Promise<unknown>>();
     private evidenceInvalid = false;
+    private evidenceSealed = false;
     constructor(
         private readonly _space: Space,
         private readonly eventProcessor: EventProcessor,
         private readonly _clientEventsEmitter = clientEventsEmitter,
         private readonly evidenceEnabled = () => process.env.RAYVEN_RECORDING_EVIDENCE_SHADOW === "true",
     ) {}
-    recordingCursor(connection: object): { spaceName: string; generation: string; sequence: number } | undefined {
-        if (!this.evidenceEnabled()) return undefined;
+    /**
+     * final: the leave that ends this generation. It carries a cursor only when every membership
+     * operation of the generation was confirmed and none is pending; otherwise the back sees a
+     * missing cursor and nothing of this generation can be proven.
+     */
+    recordingCursor(
+        connection: object,
+        final = false,
+    ): { spaceName: string; generation: string; sequence: number } | undefined {
+        if (!this.evidenceEnabled() || this.evidenceSealed) return undefined;
+        if (final) {
+            this.evidenceSealed = true;
+            if (this.evidenceInvalid || this.pendingMembership.size > 0) return undefined;
+        }
         if (this.evidenceConnection !== connection) {
             this.evidenceConnection = connection;
-            this.evidenceGeneration = randomUUID();
+            this.evidenceGeneration = nextEvidenceGeneration();
             this.evidenceSequence = 0;
         }
         return { spaceName: this._space.name, generation: this.evidenceGeneration, sequence: this.evidenceSequence++ };
@@ -81,7 +109,13 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
     }
 
     async forwardShadowBarrier(barrier: { spaceName: string; barrierId: string }): Promise<void> {
-        if (!this.evidenceEnabled() || this.evidenceInvalid || barrier.spaceName !== this._space.name) return;
+        if (
+            !this.evidenceEnabled() ||
+            this.evidenceInvalid ||
+            this.evidenceSealed ||
+            barrier.spaceName !== this._space.name
+        )
+            return;
         // Recheck after each wait: more membership operations may have begun.
         try {
             await this.flushMembership();
@@ -89,7 +123,7 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
             this.evidenceInvalid = true;
             return;
         }
-        if (!this.evidenceInvalid)
+        if (!this.evidenceInvalid && !this.evidenceSealed)
             this.forwardMessageToSpaceBack({ $case: "recordingEvidenceBarrier", recordingEvidenceBarrier: barrier });
     }
 
@@ -300,7 +334,9 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
                     kind === "syncSpaceUsersMessage" ||
                     query === "addSpaceUserQuery" ||
                     query === "removeSpaceUserQuery";
-                const recordingMembershipCursor = isMembership ? this.recordingCursor(spaceStreamToBack) : undefined;
+                const recordingMembershipCursor = isMembership
+                    ? this.recordingCursor(spaceStreamToBack, kind === "leaveSpaceMessage")
+                    : undefined;
                 spaceStreamToBack.write(
                     {
                         message: pusherToBackSpaceMessage,

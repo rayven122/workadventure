@@ -71,6 +71,7 @@ import { GameRoom } from "../Model/GameRoom";
 import type { UserSocket } from "../Model/User";
 import { User } from "../Model/User";
 import { proximityGroupSpaceName } from "../Model/ProximitySpaceName";
+import type { RecordingShadowCursor } from "../Model/RecordingMembershipShadow";
 import { findMeetingRoomArea, isVerifiedMeetingRoomMember } from "../Model/MeetingRoomArea";
 import { canStandAt, canUseArea } from "../Model/AreaBoundary";
 import { ProtobufUtils } from "../Model/Websocket/ProtobufUtils";
@@ -1625,14 +1626,18 @@ export class SocketManager {
         }
     }
 
-    handleLeaveSpaceMessage(pusher: SpacesWatcher, leaveSpaceMessage: LeaveSpaceMessage) {
+    handleLeaveSpaceMessage(
+        pusher: SpacesWatcher,
+        leaveSpaceMessage: LeaveSpaceMessage,
+        finalShadowCursor?: RecordingShadowCursor,
+    ) {
         const space: Space | undefined = this.spaces.get(leaveSpaceMessage.spaceName);
         if (!space) {
             throw new Error(
                 `In handleLeaveSpaceMessage, can't unwatch space ${leaveSpaceMessage.spaceName}, space not found`,
             );
         }
-        this.removeSpaceWatcher(pusher, space);
+        this.removeSpaceWatcher(pusher, space, finalShadowCursor);
     }
 
     handleUnwatchAllSpaces(pusher: SpacesWatcher) {
@@ -1646,9 +1651,9 @@ export class SocketManager {
         });
     }
 
-    private removeSpaceWatcher(watcher: SpacesWatcher, space: Space) {
+    private removeSpaceWatcher(watcher: SpacesWatcher, space: Space, finalShadowCursor?: RecordingShadowCursor) {
         watcher.unwatchSpace(space.name);
-        space.removeWatcher(watcher);
+        space.removeWatcher(watcher, finalShadowCursor);
 
         // If there are no more watchers, we delete the space
         if (space.canBeDeleted()) {
