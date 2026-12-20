@@ -62,7 +62,10 @@ describe("employee role (OPS-485)", () => {
             "admin",
             EMPLOYEE_ROLE_TAG,
         ]);
-        expect(info.mock.calls).toEqual([["employee_role_service_granted"], ["employee_role_service_granted"]]);
+        expect(info.mock.calls).toEqual([
+            ["employee_role_assigned role=service verified_email=no"],
+            ["employee_role_assigned role=service verified_email=no"],
+        ]);
         info.mockRestore();
     });
 
@@ -85,6 +88,22 @@ describe("employee role (OPS-485)", () => {
             withTrustedRoleTags([], { authenticatedSubject: COLLEAGUE, authenticatedEmail: "x@example.test" }, listed),
         ).toEqual([]);
         expect(withTrustedRoleTags([], bySubject(COLLEAGUE), source())).toEqual([]);
+    });
+
+    it("logs one countable line per connection, without naming anyone", () => {
+        const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+        withTrustedRoleTags([], byEmail("staff.one@example.test"), source([COLLEAGUE]));
+        withTrustedRoleTags([], byEmail("intern@example.test"), source([COLLEAGUE]));
+        withTrustedRoleTags([], bySubject(COLLEAGUE), source([COLLEAGUE]));
+        withTrustedRoleTags([], {}, source([COLLEAGUE]));
+        expect(info.mock.calls).toEqual([
+            ["employee_role_assigned role=employee verified_email=yes"],
+            ["employee_role_assigned role=none verified_email=yes"],
+            ["employee_role_assigned role=service verified_email=no"],
+            ["employee_role_assigned role=none verified_email=no"],
+        ]);
+        expect(JSON.stringify(info.mock.calls)).not.toMatch(/@|service:/);
+        info.mockRestore();
     });
 
     it("rejects malformed entries and the recording probe's test-only principals from the list", () => {

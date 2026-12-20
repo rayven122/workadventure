@@ -24,7 +24,7 @@
   - 拒むもの: 形が `service:<英数字とハイフン>.access` でない項目、大文字小文字や空白の違い、録音の試験専用の 2 体（`RECORDING_PROBE_CF_ACCESS_CLIENT_ID`・`RECORDING_WITNESS_CF_ACCESS_CLIENT_ID` と同じ subject）、検証済みメールを持つログイン（人は `user:` の subject になる）、一覧に無い service、空の設定。
   - subject は pusher が署名したトークンの中の値で、ブリッジが発行したもの。クライアントは書き換えられない。
   - 本番の値: AI 同僚の subject は `service:` に、秘密 `workadventure-secret` の `CF_ACCESS_CLIENT_ID` を付けたもの（ブリッジの `BOT_SERVICE_CLIENT_ID` と同じ鍵）。新しい鍵は要らない。rayven-infra の play の `env` で、`CF_ACCESS_CLIENT_ID` を `secretKeyRef` で先に定義し、`RAYVEN_EMPLOYEE_SERVICE_SUBJECTS` を `service:$(CF_ACCESS_CLIENT_ID)` にすれば、値を書き写さずに済む。
-  - ログ: 設定を読んだときに `employee_role_service_subjects configured=<件数> rejected=<件数>`、許可された service がつながるたびに `employee_role_service_granted`。どちらも subject を出さない。
+  - ログ: 設定を読んだときに `employee_role_service_subjects configured=<件数> rejected=<件数>`。接続ごとに `employee_role_assigned role=<employee|service|none> verified_email=<yes|no>` を 1 行出す（件数で数えるため。人・メール・subject は出さない）。`role=none verified_email=no` は確認済みのメールが無いログイン（12/9 より前のトークンなど）。
 - **将来の正本の案**: Google Workspace のグループを OIDC ブリッジが `tags` クレームで出す。rayven-k3s-infra の変更なので、このリポジトリでは実装しない。そうする場合も `rayven-employee` は pusher だけが付ける決まりを保つ（ブリッジのクレームを正本にするときに `EmployeeRole.ts` を変える）。
 
 ## サーバー側の防御（back）
@@ -52,7 +52,7 @@
 
 1. この PR を含むイメージを出す（`RAYVEN_AREA_BOUNDARY_ENFORCED` は無効のまま、制限付きのエリアも無いので動きは変わらない）。
 2. pusher の秘密 `RAYVEN_EMPLOYEE_EMAILS` を Infisical に登録する（**秘密の登録なので英寿の承認が要る**。社員の一覧そのものはこのリポジトリ・PR・ログに載せない）。
-3. 社員が再ログインして `rayven-employee` が付くことを確かめる。AI 同僚を入れるなら play に `RAYVEN_EMPLOYEE_SERVICE_SUBJECTS` を入れ、`configured=1 rejected=0` と、同僚の再接続の後の `employee_role_service_granted` を確かめる（同僚のトークンが 12/9 より前のものなら subject が無いので、入り直させる）。
+3. 社員が再ログインして `rayven-employee` が付くことを確かめる。AI 同僚を入れるなら play に `RAYVEN_EMPLOYEE_SERVICE_SUBJECTS` を入れ、`configured=1 rejected=0` と、同僚の再接続の後の `employee_role_assigned role=service` を確かめる（同僚のトークンが 12/9 より前のものなら subject が無いので、入り直させる）。
 4. back に `RAYVEN_AREA_BOUNDARY_ENFORCED=true` を入れる。
 5. 地図に、社員の棟の全体を覆うエリア（x0 y0 幅 1664 高さ 896）を足し、`readTags=["rayven-employee"]` を付ける（地図の担当、別のチケット・PR）。2 より先に 5 を出すと社員も社員区画に入れなくなる。
 

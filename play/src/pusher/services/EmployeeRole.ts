@@ -82,13 +82,16 @@ export function withTrustedRoleTags(
 ): string[] {
     const result = tags.filter((tag) => tag !== EMPLOYEE_ROLE_TAG);
     const email = login.authenticatedEmail?.trim().toLowerCase();
-    if (email && source.emails.has(email)) {
-        result.push(EMPLOYEE_ROLE_TAG);
-    } else if (isListedService(login, source.serviceSubjects)) {
-        // The only trace of a listed service connecting; it never names the subject.
-        console.info("employee_role_service_granted");
-        result.push(EMPLOYEE_ROLE_TAG);
-    }
+    const role =
+        email && source.emails.has(email)
+            ? "employee"
+            : isListedService(login, source.serviceSubjects)
+              ? "service"
+              : "none";
+    if (role !== "none") result.push(EMPLOYEE_ROLE_TAG);
+    // One line per connection so the outcome can be counted in production; it never names the person or service.
+    // verified_email=no means the login carries no verified email (a service, or a token from before 2026-12-09).
+    console.info(`employee_role_assigned role=${role} verified_email=${email ? "yes" : "no"}`);
     return result;
 }
 
