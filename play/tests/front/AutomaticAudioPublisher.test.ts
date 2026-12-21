@@ -1,4 +1,7 @@
+import { writable } from "svelte/store";
 import { describe, expect, it, vi } from "vitest";
+import type { LocalTrackStoreValue } from "../../src/front/Stores/LocalStreamTypes";
+import { deriveSwitchStore } from "../../src/front/Stores/InterruptorStore";
 import {
     allowedRecordingSources,
     AutomaticAudioPublisher,
@@ -26,6 +29,53 @@ function track(): TestTrack {
 }
 
 describe("AutomaticAudioPublisher", () => {
+    it("keeps the conversation microphone during scripted audio and on the next invitation", async () => {
+        const first = createRoom();
+        const second = createRoom();
+        const audio = track() as unknown as MediaStreamTrack;
+        const script = track();
+        const mic = writable<LocalTrackStoreValue>({ type: "success", track: audio });
+        const publisher = new AutomaticAudioPublisher(
+            vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(second),
+            undefined,
+            mic,
+        );
+        await publisher.start("one", "wss://example.invalid", "token");
+        await publisher.updateStream(stream(script));
+        expect(first.publish).toHaveBeenCalledWith(audio, "microphone");
+        expect(first.publish).toHaveBeenCalledWith(script, "microphone");
+        expect(first.unpublish).not.toHaveBeenCalled();
+        await publisher.stop("one");
+        script.readyState = "ended";
+        await publisher.start("two", "wss://example.invalid", "token");
+        expect(second.publish).toHaveBeenCalledExactlyOnceWith(audio, "microphone");
+        await publisher.destroy();
+    });
+
+    it("records the conversation microphone without scripted dispatch and follows space permission and mute", async () => {
+        const room = createRoom();
+        const source = track();
+        const audio = source as unknown as MediaStreamTrack;
+        const replacement = track() as unknown as MediaStreamTrack;
+        const mic = writable<LocalTrackStoreValue>({ type: "success", track: audio });
+        const allowed = writable(false);
+        const publisher = new AutomaticAudioPublisher(() => room, undefined, deriveSwitchStore(mic, allowed));
+        await publisher.start("id", "wss://example.invalid", "token");
+        expect(room.publish).not.toHaveBeenCalled();
+        allowed.set(true);
+        await vi.waitFor(() => expect(room.publish).toHaveBeenCalledWith(audio, "microphone"));
+        mic.set({ type: "success", track: undefined });
+        await vi.waitFor(() => expect(room.unpublish).toHaveBeenCalledWith(audio));
+        mic.set({ type: "success", track: replacement });
+        await vi.waitFor(() => expect(room.publish).toHaveBeenCalledWith(replacement, "microphone"));
+        allowed.set(false);
+        await vi.waitFor(() => expect(room.unpublish).toHaveBeenCalledWith(replacement));
+        await publisher.stop("id");
+        allowed.set(true);
+        await publisher.destroy();
+        expect(room.publish).toHaveBeenCalledTimes(2);
+        expect(source.stop).not.toHaveBeenCalled();
+    });
     it("refuses non-TLS and credential-bearing recording endpoints", async () => {
         const room = createRoom();
         const publisher = new AutomaticAudioPublisher(() => room);
