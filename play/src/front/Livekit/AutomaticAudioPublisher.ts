@@ -1,4 +1,6 @@
+import type { Readable, Unsubscriber } from "svelte/store";
 import { Room, Track } from "livekit-client";
+import type { LocalTrackStoreValue } from "../Stores/LocalStreamTypes";
 
 /** What a recording room may receive. Camera and screen share are only the user's own, already shown tracks. */
 export type PublishedSource = "microphone" | "camera" | "screen_share";
@@ -107,6 +109,8 @@ export class AutomaticAudioPublisher {
     private current: Current | undefined;
     private requestedId: string | undefined;
     private stream: MediaStream | undefined;
+    private microphoneTrack: MediaStreamTrack | undefined;
+    private unsubscribeMicrophone: Unsubscriber | undefined;
     private screen: MediaStream | undefined;
     private pending: Promise<void> = Promise.resolve();
     private destroyed = false;
@@ -115,6 +119,7 @@ export class AutomaticAudioPublisher {
         private readonly roomFactory: () => AudioPublisherRoom = createRoom,
         /** Drives the "recording" indicator while this browser sends to a recording room. */
         private readonly onActiveChange: (active: boolean) => void = () => undefined,
+        private readonly microphone?: Readable<LocalTrackStoreValue | undefined>,
     ) {}
 
     start(id: string, url: string, token: string, iceServers: readonly InvitedIceServer[] = []): Promise<void> {
@@ -141,6 +146,18 @@ export class AutomaticAudioPublisher {
                     return;
                 }
                 this.onActiveChange(true);
+                // dispatchStream only carries scripting API streams. Normal conversations use the
+                // processed local microphone, gated by this space's audio publishing permission.
+                if (this.current.allowed.has("microphone")) {
+                    this.unsubscribeMicrophone = this.microphone?.subscribe((value) => {
+                        this.microphoneTrack = value?.type === "success" ? value.track : undefined;
+                        this.enqueue(() => this.syncSource(generation, "microphone")).catch(() => {
+                            console.error("automatic_audio_publisher_update_failed");
+                            if (generation === this.generation) return this.stop(id);
+                            return undefined;
+                        });
+                    });
+                }
                 await this.syncTracks(generation);
             } catch (error) {
                 await this.clearCurrent();
@@ -185,7 +202,10 @@ export class AutomaticAudioPublisher {
 
     private wanted(source: PublishedSource): MediaStreamTrack | undefined {
         // As before OPS-275, a live microphone track is sent even while muted (it carries silence).
-        if (source === "microphone") return this.stream?.getAudioTracks().find((t) => t.readyState === "live");
+        if (source === "microphone") {
+            if (this.stream) return this.stream.getAudioTracks().find((t) => t.readyState === "live");
+            return live(this.microphoneTrack);
+        }
         if (source === "camera") return live(this.stream?.getVideoTracks().find((t) => live(t)));
         return live(this.screen?.getVideoTracks().find((t) => live(t)));
     }
@@ -215,6 +235,9 @@ export class AutomaticAudioPublisher {
 
     private async clearCurrent(): Promise<void> {
         const current = this.current;
+        this.unsubscribeMicrophone?.();
+        this.unsubscribeMicrophone = undefined;
+        this.microphoneTrack = undefined;
         this.current = undefined;
         if (!current) return;
         try {

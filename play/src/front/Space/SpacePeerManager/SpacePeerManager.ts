@@ -9,7 +9,11 @@ import type { Readable, Unsubscriber } from "svelte/store";
 import { get } from "svelte/store";
 import type { SpaceInterface } from "../SpaceInterface";
 import type { LocalStreamStoreValue } from "../../Stores/MediaStore";
-import { effectiveCameraStateStore, effectiveMicrophoneStateStore } from "../../Stores/MediaStore";
+import {
+    audioProcessedLocalAudioTrackStore,
+    effectiveCameraStateStore,
+    effectiveMicrophoneStateStore,
+} from "../../Stores/MediaStore";
 import { recordingStore } from "../../Stores/RecordingStore";
 import { screenSharingLocalStreamStore } from "../../Stores/ScreenSharingStore";
 import { nbSoundPlayedInBubbleStore } from "../../Stores/ApparentMediaContraintStore";
@@ -182,15 +186,19 @@ export class SpacePeerManager {
         // OPS-275: while this browser sends to a recording room, show the existing recording
         // indicator under a key the manual-recording metadata never writes.
         const automaticRecordingKey = `automatic:${this.space.getName()}`;
-        this.automaticAudioPublisher = new AutomaticAudioPublisher(undefined, (active) => {
-            this._recordingStore.setRecordingState(
-                automaticRecordingKey,
-                active ? "recording" : "idle",
-                false,
-                null,
-                null,
-            );
-        });
+        this.automaticAudioPublisher = new AutomaticAudioPublisher(
+            undefined,
+            (active) => {
+                this._recordingStore.setRecordingState(
+                    automaticRecordingKey,
+                    active ? "recording" : "idle",
+                    false,
+                    null,
+                    null,
+                );
+            },
+            deriveSwitchStore(audioProcessedLocalAudioTrackStore, this.space.isStreamingAudioStore),
+        );
 
         this.rxJsUnsubscribers.push(
             this.space
