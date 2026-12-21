@@ -16,6 +16,7 @@ import {
     ParticipantInfo_State,
 } from "livekit-server-sdk";
 import type { CreateOptions, EgressInfo, EncodedOutputs, WebhookEvent } from "livekit-server-sdk";
+import { ParticipantInfo_Kind } from "@livekit/protocol";
 import * as Sentry from "@sentry/node";
 import type { RecordingRoomAccess } from "../RecordingRoomAccess";
 import { readFinalAudioArtifact, type FinalAudioArtifact } from "../AutomaticAudioArtifact";
@@ -228,14 +229,32 @@ export class LiveKitService {
     }
 
     /** Point-in-time verification only; this is not complete membership history. */
-    async confirmRecordingRoomParticipants(access: RecordingRoomAccess): Promise<Set<string>> {
+    async confirmRecordingRoomParticipants(
+        access: RecordingRoomAccess,
+        egressIds: readonly string[] = [],
+    ): Promise<Set<string>> {
         return access.confirmInitialParticipants(async (name) => {
             const participants = await this.roomServiceClient.listParticipants(getLivekitRoomName(name));
-            return participants.map((participant) => ({
-                identity: participant.identity,
-                metadata: participant.metadata,
-                active: participant.state === ParticipantInfo_State.ACTIVE,
-            }));
+            // LiveKit lists our composite recorders alongside the approved publishers.
+            // Only a known, receive-only recorder can be omitted from the membership check.
+            const expected = new Set(egressIds);
+            return participants
+                .filter((participant) => {
+                    if (participant.kind !== ParticipantInfo_Kind.EGRESS) return true;
+                    if (
+                        !expected.delete(participant.identity) ||
+                        participant.permission?.canPublish !== false ||
+                        participant.tracks.length !== 0
+                    ) {
+                        throw new Error("Recording room participants differ");
+                    }
+                    return false;
+                })
+                .map((participant) => ({
+                    identity: participant.identity,
+                    metadata: participant.metadata,
+                    active: participant.state === ParticipantInfo_State.ACTIVE,
+                }));
         });
     }
 

@@ -170,12 +170,16 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         return this.egressId;
     }
 
+    private recordingEgressIds(): string[] {
+        return [this.egressId, this.screenEgressId].filter((id): id is string => !!id);
+    }
+
     async verifyRunning(): Promise<void> {
         const access = this.access;
         if (!this.started || !access || this.participants.length < 2 || !this.membersStillMatch()) {
             throw new Error("audio_membership_unverified");
         }
-        const connected = await this.livekit.confirmRecordingRoomParticipants(access);
+        const connected = await this.livekit.confirmRecordingRoomParticipants(access, this.recordingEgressIds());
         if (!this.membersStillMatch()) {
             throw new Error("audio_membership_unverified");
         }
@@ -220,7 +224,8 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         if (!access || !egressId || !recordingId || !this.started) throw new Error("audio_egress_identity_unavailable");
         // OPS-290: a last look before stopping; anyone never seen is reported as missing.
         try {
-            for (const id of await this.livekit.confirmRecordingRoomParticipants(access)) this.connected.add(id);
+            for (const id of await this.livekit.confirmRecordingRoomParticipants(access, this.recordingEgressIds()))
+                this.connected.add(id);
         } catch {
             /* the heartbeat already fails closed on a mismatch; keep what was seen */
         }

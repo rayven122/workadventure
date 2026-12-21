@@ -62,7 +62,8 @@ export class AutomaticAudioLifecycle {
         if (this.closed) return Promise.reject(new Error("audio_lifecycle_closed"));
         const members = snapshot.map((member) => ({ ...member }));
         const operation = this.pending.then(() => {
-            if (this.closed) throw new Error("audio_lifecycle_closed");
+            // close() owns the final stop. Discard snapshots accepted before teardown.
+            if (this.closed) return;
             return this.apply(members);
         });
         this.pending = operation.catch(() => undefined);
@@ -70,7 +71,7 @@ export class AutomaticAudioLifecycle {
     }
 
     /** Called when the Space is destroyed. Wait for a pending start before
-     * stopping; refuse any queued or subsequent reconciliation. */
+     * stopping; discard queued snapshots and reject new requests. */
     close(): Promise<void> {
         if (this.closed) return this.closing ?? this.pending;
         this.closed = true;

@@ -47,6 +47,7 @@
     "@aws-sdk/client-s3": "^3.1054.0",
     "@grpc/grpc-js": "^1.14.4",
     "@grpc/proto-loader": "0.8.1",
+    "@livekit/protocol": "1.45.8",
     "@sentry/node": "^10.54.0",
     "@types/express": "^5.0.6",
     "@workadventure/messages": "1.0.0",
