@@ -97,11 +97,14 @@ function live(track: MediaStreamTrack | undefined): MediaStreamTrack | undefined
     return track && track.readyState === "live" && track.enabled !== false ? track : undefined;
 }
 
+// LiveKit grants both the conversation and scripting audio as microphone tracks.
+type RecordingSlot = PublishedSource | "conversation";
+
 type Current = {
     id: string;
     room: AudioPublisherRoom;
     allowed: Set<PublishedSource>;
-    tracks: Map<PublishedSource, MediaStreamTrack>;
+    tracks: Map<RecordingSlot, MediaStreamTrack>;
 };
 
 export class AutomaticAudioPublisher {
@@ -151,7 +154,7 @@ export class AutomaticAudioPublisher {
                 if (this.current.allowed.has("microphone")) {
                     this.unsubscribeMicrophone = this.microphone?.subscribe((value) => {
                         this.microphoneTrack = value?.type === "success" ? value.track : undefined;
-                        this.enqueue(() => this.syncSource(generation, "microphone")).catch(() => {
+                        this.enqueue(() => this.syncSource(generation, "conversation")).catch(() => {
                             console.error("automatic_audio_publisher_update_failed");
                             if (generation === this.generation) return this.stop(id);
                             return undefined;
@@ -200,12 +203,9 @@ export class AutomaticAudioPublisher {
         return result;
     }
 
-    private wanted(source: PublishedSource): MediaStreamTrack | undefined {
-        // As before OPS-275, a live microphone track is sent even while muted (it carries silence).
-        if (source === "microphone") {
-            if (this.stream) return this.stream.getAudioTracks().find((t) => t.readyState === "live");
-            return live(this.microphoneTrack);
-        }
+    private wanted(source: RecordingSlot): MediaStreamTrack | undefined {
+        if (source === "conversation") return live(this.microphoneTrack);
+        if (source === "microphone") return this.stream?.getAudioTracks().find((t) => t.readyState === "live");
         if (source === "camera") return live(this.stream?.getVideoTracks().find((t) => live(t)));
         return live(this.screen?.getVideoTracks().find((t) => live(t)));
     }
@@ -214,23 +214,24 @@ export class AutomaticAudioPublisher {
     private syncTracks(generation: number): Promise<void> {
         return SOURCES.reduce(
             (previous, source) => previous.then(() => this.syncSource(generation, source)),
-            Promise.resolve(),
+            this.syncSource(generation, "conversation"),
         );
     }
 
-    private async syncSource(generation: number, source: PublishedSource): Promise<void> {
+    private async syncSource(generation: number, slot: RecordingSlot): Promise<void> {
         const current = this.current;
         if (!current || generation !== this.generation || this.destroyed) return;
-        const track = current.allowed.has(source) ? this.wanted(source) : undefined;
-        const published = current.tracks.get(source);
+        const source = slot === "conversation" ? "microphone" : slot;
+        const track = current.allowed.has(source) ? this.wanted(slot) : undefined;
+        const published = current.tracks.get(slot);
         if (track === published) return;
         if (published) {
             await current.room.unpublish(published);
-            current.tracks.delete(source);
+            current.tracks.delete(slot);
         }
         if (!track || generation !== this.generation || this.destroyed) return;
         await current.room.publish(track, source);
-        current.tracks.set(source, track);
+        current.tracks.set(slot, track);
     }
 
     private async clearCurrent(): Promise<void> {
