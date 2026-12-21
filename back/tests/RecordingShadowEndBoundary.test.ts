@@ -184,6 +184,11 @@ async function harness() {
             (error: Error) => error.message,
         );
     const invalid = () => errors.mock.calls.filter((call) => call[0] === "recording_membership_shadow_invalid").length;
+    /** The pusher-side traces of a duplicated departure (play's Query.destroy and SpaceConnection). */
+    const duplicateTraces = () =>
+        errors.mock.calls.filter((call) =>
+            call.some((part) => /cancelled because the space is being destroyed|^Space not found$/.test(String(part))),
+        ).length;
     const close = () => {
         for (const client of clients) client.close();
         server.forceShutdown();
@@ -202,6 +207,7 @@ async function harness() {
         artifact,
         proveEnd,
         invalid,
+        duplicateTraces,
         close,
     };
 }
@@ -357,6 +363,42 @@ describe("OPS-547 end boundary over gRPC", () => {
             h.recording.markShadowEgressStopped();
             expect(await h.proveEnd()).toHaveProperty("participants");
             expect(h.invalid()).toBe(0);
+        } finally {
+            h.close();
+        }
+    });
+
+    it("OPS-558: one person leaving through two paths at once, then re-entering on the same connection", async () => {
+        const h = await harness();
+        try {
+            const connection = h.pusher();
+            await h.open(connection, "world"); // keeps the gRPC stream alive
+            const first = await h.open(connection);
+            await h.enter(first.space, "one");
+            await h.enter(first.space, "two");
+            await h.recording.beginShadowEvidence([member("one"), member("two")]);
+            await h.exit(first.space, "one");
+            // the last person leaves the area while their websocket closes
+            await Promise.all([h.exit(first.space, "two"), h.exit(first.space, "two")]);
+            await settle();
+            h.recording.markShadowEgressStopped();
+            expect(h.finals).toHaveLength(1);
+            expect(h.finals[0]).toBeDefined(); // the final leave is numbered
+            expect(await h.proveEnd()).toHaveProperty("participants");
+            // the next meeting in the same room, through the same connection, is provable again
+            const again = await h.open(connection);
+            await h.enter(again.space, "one");
+            await h.enter(again.space, "two");
+            await h.recording.beginShadowEvidence([member("one"), member("two")]);
+            await Promise.all([h.exit(again.space, "one"), h.exit(again.space, "one")]);
+            await Promise.all([h.exit(again.space, "two"), h.exit(again.space, "two")]);
+            await settle();
+            h.recording.markShadowEgressStopped();
+            expect(await h.proveEnd()).toHaveProperty("participants");
+            expect(h.finals).toHaveLength(2);
+            expect(h.finals[1]).toBeDefined();
+            expect(h.invalid()).toBe(0);
+            expect(h.duplicateTraces()).toBe(0);
         } finally {
             h.close();
         }

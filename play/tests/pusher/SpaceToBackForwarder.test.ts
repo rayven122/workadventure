@@ -641,6 +641,147 @@ describe("SpaceToBackForwarder", () => {
         });
     });
 
+    describe("OPS-558: one departure per socket and space", () => {
+        type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void };
+        const setup = () => {
+            const write = vi.fn();
+            const connection = mock<BackSpaceConnection>({ write, closed: false });
+            const sent: Pending[] = [];
+            const cleanup = vi.fn();
+            const space = {
+                name: "room",
+                spaceStreamToBackPromise: Promise.resolve(connection),
+                _localConnectedUser: new Map<string, PusherWebSocket>(),
+                _localConnectedUserWithSpaceUser: new Map<PusherWebSocket, SpaceUser>(),
+                _localWatchers: new Set<string>(),
+                isEmpty() {
+                    return this._localConnectedUserWithSpaceUser.size === 0;
+                },
+                cleanup,
+                query: {
+                    send: vi.fn(
+                        () =>
+                            new Promise((resolve, reject) => {
+                                sent.push({ resolve, reject });
+                            }),
+                    ),
+                },
+            };
+            const forwarder = new SpaceToBackForwarder(
+                space as unknown as Space,
+                eventProcessor,
+                undefined,
+                () => true,
+            );
+            cleanup.mockImplementation(() => forwarder.leaveSpace());
+            const join = (id: string) => {
+                const data = { spaceUserId: id, spaces: new Set<string>(["room"]) };
+                const socket = mock<PusherWebSocket>({ getUserData: () => data as unknown as SocketData });
+                space._localConnectedUser.set(id, socket);
+                space._localConnectedUserWithSpaceUser.set(socket, SpaceUser.fromPartial({ spaceUserId: id }));
+                return socket;
+            };
+            const removals = () =>
+                space.query.send.mock.calls.filter(
+                    (call) =>
+                        (call as unknown[])[0] &&
+                        ((call as unknown[])[0] as { $case: string }).$case === "removeSpaceUserQuery",
+                ).length;
+            const leave = () =>
+                write.mock.calls
+                    .map((call) => call[0])
+                    .filter((message) => message.message.$case === "leaveSpaceMessage");
+            return { connection, forwarder, space, sent, cleanup, join, removals, leave };
+        };
+
+        it("shares a departure that is already in progress", async () => {
+            const { connection, forwarder, sent, cleanup, join, removals, leave } = setup();
+            forwarder.recordingCursor(connection);
+            const socket = join("a");
+            const first = forwarder.unregisterUser(socket);
+            const second = forwarder.unregisterUser(socket);
+            expect(second).toBe(first);
+            await flushPromises();
+            expect(removals()).toBe(1);
+            sent[0]?.resolve({});
+            await Promise.all([first, second]);
+            await flushPromises();
+            expect(cleanup).toHaveBeenCalledOnce();
+            expect(leave()).toHaveLength(1);
+            expect(leave()[0]?.recordingMembershipCursor).toMatchObject({ sequence: 1 }); // numbered (the mocked query writes nothing)
+        });
+
+        it("starts a new departure after the previous one settled (re-entry)", async () => {
+            const { forwarder, sent, join, removals } = setup();
+            const first = join("a");
+            join("keeper");
+            const leaving = forwarder.unregisterUser(first);
+            await flushPromises();
+            sent[0]?.resolve({});
+            await leaving;
+            const again = join("a");
+            const leavingAgain = forwarder.unregisterUser(again);
+            expect(leavingAgain).not.toBe(leaving);
+            await flushPromises();
+            expect(removals()).toBe(2);
+            sent[1]?.resolve({});
+            await leavingAgain;
+        });
+
+        it("does not keep a failed departure: both callers see the failure, the next call asks again", async () => {
+            const { forwarder, sent, join, removals } = setup();
+            join("keeper");
+            const socket = join("a");
+            const first = forwarder.unregisterUser(socket);
+            const second = forwarder.unregisterUser(socket);
+            await flushPromises();
+            sent[0]?.reject(new Error("timeout"));
+            await expect(first).rejects.toThrow("timeout");
+            await expect(second).rejects.toThrow("timeout");
+            const retry = forwarder.unregisterUser(join("a"));
+            expect(retry).not.toBe(first);
+            await flushPromises();
+            expect(removals()).toBe(2);
+            sent[1]?.resolve({});
+            await retry;
+        });
+
+        it("never shares between different sockets, and a real pending departure still holds the leave", async () => {
+            const { connection, forwarder, sent, cleanup, join, removals, leave } = setup();
+            forwarder.recordingCursor(connection);
+            const a = join("a");
+            const b = join("b");
+            const leavingA = forwarder.unregisterUser(a);
+            const leavingB = forwarder.unregisterUser(b);
+            expect(leavingB).not.toBe(leavingA);
+            await flushPromises();
+            expect(removals()).toBe(2);
+            sent[1]?.resolve({}); // b is gone, a still pending: the space is not empty
+            await leavingB;
+            expect(cleanup).not.toHaveBeenCalled();
+            sent[0]?.resolve({});
+            await leavingA;
+            await flushPromises();
+            expect(cleanup).toHaveBeenCalledOnce();
+            expect(leave()[0]?.recordingMembershipCursor).toBeDefined();
+        });
+
+        it("still sends the final leave unnumbered after a real failed departure", async () => {
+            const { connection, forwarder, sent, join, leave } = setup();
+            forwarder.recordingCursor(connection);
+            const socket = join("a");
+            const leaving = forwarder.unregisterUser(socket);
+            const again = forwarder.unregisterUser(socket);
+            await flushPromises();
+            sent[0]?.reject(new Error("timeout"));
+            await expect(leaving).rejects.toThrow("timeout");
+            await expect(again).rejects.toThrow("timeout");
+            await flushPromises();
+            expect(leave()).toHaveLength(1);
+            expect(leave()[0]?.recordingMembershipCursor).toBeUndefined();
+        });
+    });
+
     describe("unregisterUser", () => {
         it("should throw an error when the space user id is not found", async () => {
             const callbackMap = new Map<string, (...args: unknown[]) => void>();

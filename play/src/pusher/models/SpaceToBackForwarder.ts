@@ -64,6 +64,8 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
     private readonly pendingMembership = new Set<Promise<unknown>>();
     private evidenceInvalid = false;
     private evidenceSealed = false;
+    /** OPS-558: the departure in progress for each socket of this space. */
+    private readonly unregistering = new Map<PusherWebSocket, Promise<void>>();
     constructor(
         private readonly _space: Space,
         private readonly eventProcessor: EventProcessor,
@@ -246,7 +248,24 @@ export class SpaceToBackForwarder implements SpaceToBackForwarderInterface {
         });
     }
 
-    async unregisterUser(socket: PusherWebSocket): Promise<void> {
+    /**
+     * OPS-558: the same socket can leave this space through several paths at once (leaving the
+     * area, an aborted join, the websocket closing). They share one departure: a second
+     * removeSpaceUserQuery would still be pending when the first empties the space, so the
+     * final leave would go out unnumbered and re-entry on this connection could not be proven.
+     * Once the departure settles (success or failure) the next call starts a new one.
+     */
+    unregisterUser(socket: PusherWebSocket): Promise<void> {
+        const inFlight = this.unregistering.get(socket);
+        if (inFlight) return inFlight;
+        const departure: Promise<void> = this.unregisterOnce(socket).finally(() => {
+            if (this.unregistering.get(socket) === departure) this.unregistering.delete(socket);
+        });
+        this.unregistering.set(socket, departure);
+        return departure;
+    }
+
+    private async unregisterOnce(socket: PusherWebSocket): Promise<void> {
         const userData = socket.getUserData();
 
         const spaceUserId = userData.spaceUserId;
