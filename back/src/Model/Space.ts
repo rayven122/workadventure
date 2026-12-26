@@ -42,6 +42,7 @@ import { RecordingShadowInterval } from "./RecordingShadowInterval";
 import { JournaledAudioDriver } from "./JournaledAudioDriver";
 import { automaticMediaTemplate, automaticVideoEnabled, LiveKitService } from "./Services/LivekitService";
 import type { ProbeSubjects } from "./RecordingProbe";
+import { ledgerFetch } from "./LedgerSenderToken";
 import { RecordingSkipLog, type RecordingSkipReason, type RecordingTarget } from "./RecordingSkipLog";
 import { LiveCaptionController } from "./LiveCaption/LiveCaptionController";
 import { liveCaptionDependencies } from "./LiveCaption/LiveCaptionRuntime";
@@ -277,7 +278,7 @@ export class Space implements CustomJsonReplacerInterface, ICommunicationSpace {
                                               journalUrl ?? "",
                                               journalKey ?? "",
                                               this.name,
-                                              fetch,
+                                              ledgerFetch,
                                               undefined,
                                               {
                                                   clientId: journalClientId ?? "",
