@@ -60,6 +60,8 @@ export type QuarantinedAudioProof = {
  * does not prove that membership is complete and never authorizes publishing.
  * Any uncertain request permanently fails this instance; reconciliation must
  * use the durable recording ID, never assume a timed-out request was rejected.
+ * OPS-791: the one exception is a participant snapshot refused before anything is sent.
+ * It only taints the recording, so the later dirty/closed events can still be reported.
  */
 export class AutomaticAudioJournal {
     readonly recordingId = randomUUID();
@@ -173,21 +175,28 @@ export class AutomaticAudioJournal {
             subject: participant.subject,
             email: participant.email?.toLowerCase() ?? "",
         }));
+        // OPS-791: an unverified participant is an expected case (a dissolved bubble, a rejoin).
+        // The history now has a gap, so taint at once: this recording can only end as dirty.
+        if (
+            snapshot.length > 50 ||
+            new Set(snapshot.map((item) => item.subject)).size !== snapshot.length ||
+            new Set(snapshot.map((item) => item.email)).size !== snapshot.length ||
+            snapshot.some(
+                (item) =>
+                    !/^user:[A-Za-z0-9_.:@+-]{1,195}$/.test(item.subject) ||
+                    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item.email),
+            )
+        ) {
+            this.tainted = true;
+            return Promise.reject(new Error("audio_journal_members_invalid"));
+        }
         return this.enqueue(async () => {
             if (
                 this.state !== "recording" ||
                 this.membersCount >= 500 ||
-                snapshot.length > 50 ||
                 !Number.isSafeInteger(observedAt) ||
                 observedAt < 0 ||
-                observedAt > this.now() ||
-                new Set(snapshot.map((item) => item.subject)).size !== snapshot.length ||
-                new Set(snapshot.map((item) => item.email)).size !== snapshot.length ||
-                snapshot.some(
-                    (item) =>
-                        !/^user:[A-Za-z0-9_.:@+-]{1,195}$/.test(item.subject) ||
-                        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item.email),
-                )
+                observedAt > this.now()
             ) {
                 throw new Error("audio_journal_members_invalid");
             }
@@ -206,6 +215,9 @@ export class AutomaticAudioJournal {
     }
 
     room(roomName: string): Promise<void> {
+        // A tainted recording gets no room, so no Egress is requested. Refused outside the queue:
+        // nothing was sent, and dirty must still go through.
+        if (this.tainted && this.state === "recording") return Promise.reject(new Error("audio_journal_room_invalid"));
         return this.enqueue(async () => {
             if (this.state !== "recording" || this.roomHash || !/^rayven-recording-[0-9a-f-]{36}$/.test(roomName))
                 throw new Error("audio_journal_room_invalid");
@@ -232,6 +244,8 @@ export class AutomaticAudioJournal {
     }
 
     heartbeat(): Promise<void> {
+        // A tainted recording must stop: never extend its lease, but let dirty go through.
+        if (this.tainted && this.state === "recording") return Promise.reject(new Error("audio_journal_state_invalid"));
         return this.enqueue(async () => {
             if (this.state !== "recording" || !this.roomHash || !this.egressId)
                 throw new Error("audio_journal_state_invalid");
@@ -242,6 +256,8 @@ export class AutomaticAudioJournal {
     closed(egressId: string, output: { sha256: string; key: string; bytes: number }): Promise<void> {
         return this.enqueue(async () => {
             if (this.state !== "recording" && this.state !== "dirty") throw new Error("audio_journal_state_invalid");
+            // A gap in the evidence must reach the ledger as dirty before the recording is closed.
+            if (this.tainted && this.state !== "dirty") throw new Error("audio_journal_state_invalid");
             if (!/^[A-Za-z0-9_.:@+-]{1,200}$/.test(egressId)) throw new Error("audio_journal_egress_invalid");
             if (!this.egressId || this.egressId !== egressId) throw new Error("audio_journal_egress_invalid");
             if (

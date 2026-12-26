@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { SignJWT } from "jose";
 import { EgressStatus, type EgressClient, type EgressInfo, type RoomServiceClient } from "livekit-server-sdk";
 import { z } from "zod";
+import { deleteRoomAndConfirm } from "./Services/DeleteRoomAndConfirm";
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const session = z.object({
@@ -26,6 +27,9 @@ const terminal = new Set([
     EgressStatus.EGRESS_ABORTED,
     EgressStatus.EGRESS_LIMIT_REACHED,
 ]);
+
+type RecoveryFinding = "no_room" | "ambiguous" | `${"egress" | "unrecorded_egress"}_${"absent" | "active" | "ended"}`;
+type RecoveryClass = `${z.infer<typeof session>["state"]}:${RecoveryFinding}`;
 
 /** Separate, opt-in recovery runner. It never releases a recording, creates a
  * receipt, or infers that missing LiveKit results mean a recording stopped. */
@@ -73,6 +77,32 @@ export class AutomaticAudioRecovery {
         return result;
     }
 
+    /**
+     * OPS-791: read-only counts by ledger state and by what LiveKit still knows. It never claims,
+     * stops, deletes or settles, and the result carries no identifiers.
+     */
+    async classify(): Promise<Partial<Record<RecoveryClass, number>>> {
+        const rows = listed.parse(await this.post({ kind: "list" })).sessions;
+        const counts: Partial<Record<RecoveryClass, number>> = {};
+        if (rows.length === 0) return counts;
+        const candidates = await this.egress.listEgress();
+        for (const row of rows) {
+            const key: RecoveryClass = `${row.state}:${this.findingOf(row, candidates)}`;
+            counts[key] = (counts[key] ?? 0) + 1;
+        }
+        return counts;
+    }
+
+    private findingOf(row: z.infer<typeof session>, candidates: EgressInfo[]): RecoveryFinding {
+        // The room is journaled before any Egress request, so without one nothing was requested.
+        if (!row.roomHash) return "no_room";
+        const matches = candidates.filter((candidate) => this.matches(row, candidate));
+        if (matches.length > 1) return "ambiguous";
+        const recorded = row.egressHash ? "egress" : "unrecorded_egress";
+        if (!matches[0]) return `${recorded}_absent`;
+        return active.has(matches[0].status) ? `${recorded}_active` : `${recorded}_ended`;
+    }
+
     private async recover(
         row: z.infer<typeof session>,
         candidates: EgressInfo[],
@@ -110,7 +140,13 @@ export class AutomaticAudioRecovery {
         }
         result.claimed++;
         try {
-            if (active.has(candidate.status)) await this.egress.stopEgress(candidate.egressId);
+            if (active.has(candidate.status)) {
+                try {
+                    await this.egress.stopEgress(candidate.egressId);
+                } catch {
+                    /* it may be ending already; only the confirmed state below counts */
+                }
+            }
             if (!(await this.confirmStopped(candidate, 15))) {
                 result.unresolved++;
                 return;
@@ -121,9 +157,7 @@ export class AutomaticAudioRecovery {
                 result.unresolved++;
                 return;
             }
-            await this.rooms.deleteRoom(candidate.roomName);
-            const remaining = await this.rooms.listRooms([candidate.roomName]);
-            if (remaining.some((item) => item.name === candidate.roomName)) {
+            if (!(await deleteRoomAndConfirm(this.rooms, candidate.roomName))) {
                 result.unresolved++;
                 return;
             }
@@ -147,7 +181,12 @@ export class AutomaticAudioRecovery {
     }
 
     private async confirmStopped(candidate: EgressInfo, remaining: number): Promise<boolean> {
-        const checked = await this.egress.listEgress({ egressId: candidate.egressId });
+        let checked: EgressInfo[] = [];
+        try {
+            checked = await this.egress.listEgress({ egressId: candidate.egressId });
+        } catch {
+            /* a failed lookup proves nothing; ask again while tries remain */
+        }
         if (
             checked.length === 1 &&
             checked[0]?.egressId === candidate.egressId &&

@@ -237,10 +237,28 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         let screenArtifact: FinalAudioArtifact | undefined;
         await access.shutdown(
             async () => {
-                await this.livekit.stopRecording(egressId);
+                // OPS-791: the Egress may already be ending because everyone left, and then refuses
+                // the request. Only the confirmed terminal state below decides whether it stopped.
+                let stopError: unknown;
+                try {
+                    await this.livekit.stopRecording(egressId);
+                } catch (error) {
+                    stopError = error;
+                }
                 const screen = await this.stopScreen();
-                if (!(await this.confirmStopped(egressId, room, 15))) throw new Error("audio_egress_stop_unconfirmed");
-                this.finalArtifact = await this.livekit.getFinalAudioArtifact(egressId, room, recordingId, this.video);
+                if (!(await this.confirmStopped(egressId, room, 15)))
+                    throw new Error("audio_egress_stop_unconfirmed", { cause: stopError });
+                try {
+                    this.finalArtifact = await this.livekit.getFinalAudioArtifact(
+                        egressId,
+                        room,
+                        recordingId,
+                        this.video,
+                    );
+                } catch {
+                    // The Egress is proven stopped: an unusable file must not leave the room behind.
+                    return;
+                }
                 screenArtifact = await this.readScreen(screen, room, recordingId);
                 options.onStopped?.();
             },
@@ -248,7 +266,8 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
         );
         const artifact = this.finalArtifact;
         const issue = this.journal?.uploadCredentials?.bind(this.journal);
-        if (!artifact || !this.transfer || !issue) throw new Error("audio_transfer_unavailable");
+        if (!artifact) throw new Error("audio_egress_not_complete");
+        if (!this.transfer || !issue) throw new Error("audio_transfer_unavailable");
         const copied = await this.transfer(recordingId, artifact, screenArtifact, issue);
         if (this.video && !copied.video) throw new Error("video_transfer_unavailable");
         this.transferred = copied;
@@ -370,7 +389,11 @@ export class DedicatedAudioRoomDriver implements AudioLifecycleDriver {
     }
 
     private async confirmStopped(egressId: string, room: string, remaining: number): Promise<boolean> {
-        if (await this.livekit.confirmRecordingStopped(egressId, room)) return true;
+        try {
+            if (await this.livekit.confirmRecordingStopped(egressId, room)) return true;
+        } catch {
+            /* OPS-791: a failed lookup proves nothing; ask again while tries remain */
+        }
         if (remaining <= 1) return false;
         await this.wait();
         return this.confirmStopped(egressId, room, remaining - 1);
