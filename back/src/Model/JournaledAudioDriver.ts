@@ -127,11 +127,15 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         this.heartbeatTimer = setInterval(() => {
             if (this.heartbeatPending) return;
             this.heartbeatPending = true;
+            // OPS-791: a check still in flight when the stop begins sees the closed room. The stop
+            // owns the outcome then; this check must neither journal nor fail the driver.
+            const stopping = () => this.current !== journal || this.stopPromise !== undefined;
             (async () => {
                 await this.driver.verifyRunning?.();
-                await journal.heartbeat();
+                if (!stopping()) await journal.heartbeat();
             })()
                 .catch(async () => {
+                    if (stopping()) return;
                     try {
                         await this.stop({ quarantine: true });
                     } catch {
@@ -191,6 +195,16 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
         const egressId = this.getEgressId();
         if (!journal || !egressId || this.failed) throw new Error("audio_journal_unresolved");
         let journalFailed = false;
+        let needsDirty = true;
+        const markDirty = async (): Promise<boolean> => {
+            needsDirty = false;
+            try {
+                await journal.dirty();
+                return true;
+            } catch {
+                return false;
+            }
+        };
         let egressStopReported = false;
         const markEgressStopped = () => {
             this.egressStopped = true;
@@ -198,13 +212,7 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             egressStopReported = true;
             this.media.onEgressStopped?.();
         };
-        if (!this.captureDuringStop) {
-            try {
-                await journal.dirty();
-            } catch {
-                journalFailed = true;
-            }
-        }
+        if (!this.captureDuringStop) journalFailed = !(await markDirty());
         try {
             // Stop even if journaling failed; never leave recording running just
             // because the audit service is unavailable.
@@ -221,17 +229,12 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             }
             const eligible =
                 this.allowQuarantinedReceipt && this.captureDuringStop && !this.evidencePoisoned && Boolean(proof);
-            if (this.captureDuringStop && !eligible) {
-                try {
-                    await journal.dirty();
-                } catch {
-                    journalFailed = true;
-                }
-            }
+            if (this.captureDuringStop && !eligible) journalFailed = !(await markDirty());
             if (journalFailed) throw new Error("audio_journal_unresolved");
             const output = this.getTransferred();
             if (!output) throw new Error("audio_transfer_unavailable");
             await journal.closed(egressId, output);
+            needsDirty = false;
             // Receipt acceptance alone remains private. Publication independently
             // checks Access identity and the active ATS directory.
             const video = this.media.getTransferredVideo?.();
@@ -260,6 +263,9 @@ export class JournaledAudioDriver implements AudioLifecycleDriver {
             this.current = undefined;
         } catch (error) {
             this.failed = true;
+            // OPS-791: an unconfirmed stop or a failed transfer must not stay "recording" in the
+            // ledger. Dirty claims nothing about the stop; recovery still has to prove it.
+            if (needsDirty) await markDirty();
             throw error;
         }
     }

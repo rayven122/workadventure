@@ -32,6 +32,10 @@ export function recordingFailureCode(error: unknown): string {
         "audio_egress_resource_exhausted",
         "audio_egress_deadline_exceeded",
         "audio_egress_not_found",
+        "audio_egress_stop_unconfirmed",
+        "audio_egress_not_complete",
+        "audio_transfer_unavailable",
+        "video_transfer_unavailable",
         "audio_lifecycle_closed",
         "audio_lifecycle_unresolved",
     ]);

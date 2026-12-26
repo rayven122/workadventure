@@ -28,6 +28,7 @@ import {
     LIVEKIT_RECORDING_S3_REGION,
 } from "../../Enum/EnvironmentVariable";
 import { confirmEgressStopped } from "./ConfirmEgressStopped";
+import { deleteRoomAndConfirm } from "./DeleteRoomAndConfirm";
 
 const defaultRoomServiceClient = (livekitHost: string, livekitApiKey: string, livekitApiSecret: string) =>
     new RoomServiceClient(livekitHost, livekitApiKey, livekitApiSecret);
@@ -285,9 +286,8 @@ export class LiveKitService {
     async deleteRecordingRoomAndConfirm(roomName: string): Promise<void> {
         if (!roomName.startsWith("rayven-recording-")) throw new Error("Not a recording room");
         const name = getLivekitRoomName(roomName);
-        await this.roomServiceClient.deleteRoom(name);
-        const rooms = await this.roomServiceClient.listRooms([name]);
-        if (rooms.some((room) => room.name === name)) throw new Error("Recording room deletion was not confirmed");
+        if (!(await deleteRoomAndConfirm(this.roomServiceClient, name)))
+            throw new Error("Recording room deletion was not confirmed");
     }
 
     private getParticipantIdentity(participantName: string): string {

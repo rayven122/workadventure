@@ -42,6 +42,11 @@ async function main(): Promise<number> {
         undefined,
         { clientId, clientSecret },
     );
+    // OPS-791: counts only, without claiming or stopping anything.
+    if (process.env.RAYVEN_AUTO_AUDIO_RECOVERY_DRY_RUN === "true") {
+        console.log(JSON.stringify({ event: "automatic_audio_recovery_dry_run", ...(await runner.classify()) }));
+        return 0;
+    }
     const result = await runner.run();
     // Counts only; do not log room, account, recording IDs, or JWTs.
     console.log(JSON.stringify({ event: "automatic_audio_recovery", ...result }));
